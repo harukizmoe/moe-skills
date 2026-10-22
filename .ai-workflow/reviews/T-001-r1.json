@@ -1,0 +1,31 @@
+{
+  "task_id": "T-001",
+  "round": 1,
+  "reviewed_sha": "9aa543a6be0ab06bb4a9d1f85225e6c0ce2780b0",
+  "verdict": "changes_requested",
+  "findings": [
+    {
+      "severity": "major",
+      "id": "REV-001",
+      "summary": "shell syntax checked only for *.sh names; bash -n ran on every scripts/* entry before this change"
+    },
+    {
+      "severity": "minor",
+      "id": "REV-002",
+      "summary": "dangling symlink or directory under scripts/ is skipped silently"
+    },
+    {
+      "severity": "minor",
+      "id": "REV-003",
+      "summary": "angle-bracket and reference-style local links are not checked"
+    },
+    {
+      "severity": "minor",
+      "id": "REV-004",
+      "summary": "no test exercises the double-quoted decode path in parse_scalar"
+    }
+  ],
+  "reviewer": "ReviewT001",
+  "reviewer_role": "reviewer",
+  "reviewed_at": "2026-10-22T07:36:47Z"
+}
