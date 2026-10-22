@@ -4,6 +4,40 @@ All notable changes to the `ai-workflow-bootstrap` skill.
 Format: Keep a Changelog; versioning: SemVer. Versions are tagged
 `ai-workflow-bootstrap/vX.Y.Z`.
 
+## 0.3.1 - 2026-10-22
+
+- **A task's change size is measured from a task boundary, not from its last
+  commit.** The range now starts at the newest strict ancestor of the handoff
+  among the other tasks' handoff commits and the workflow install; 0.3.0 walked
+  back over trailing state-only commits and started at the parent of the last
+  commit that touched code, so a task spread over several commits was measured as
+  its final commit alone.
+- The defect, reproduced on a clean repository with `WF_REVIEW_MAX=400`: 1200
+  lines delivered as four 300-line commits reported `300 lines, no review under
+  400` and gated green with no reviewer; 500 + 5 lines reported `5`. The size was
+  read from git, but which range was read was chosen by the author's commit
+  layout, so the kit's own claim that size "cannot be declared" was false in
+  practice. `change_base` is therefore derived from artifacts — recorded handoff
+  claims and install history — rather than from how the commits happen to be
+  split. Both the printed `change_size` fact and the merge decision read it.
+- An install is excluded only when it carried nothing else: a commit that added
+  `.ai-workflow/` and touched only `.ai-workflow/`, `.omp/`, `AGENTS.md` and
+  `.gitignore` is skipped past, because vendored tooling is not authored work. A
+  commit that mixed real work into the install starts the range at its parent, so
+  that work is counted rather than hidden. Root commits are classified with
+  `diff-tree --root`, since an install is frequently the repository's first
+  commit and a `rev^` diff cannot see one.
+- **Overcounting is the safe direction.** An earlier base can demand a review that
+  was not needed; a later base can merge code nobody read. Only the first is
+  recoverable after the fact, so a range with no boundary at all measures from the
+  empty tree.
+- A task whose handoff cannot be read no longer breaks another task's
+  measurement: boundaries skip unreadable handoffs, which remain that task's own
+  gate failure.
+- Behavior change to expect on upgrade: previously-settled tasks may now read
+  larger, and a change that was measured as small because of its commit layout
+  will ask for a reviewer.
+
 ## 0.3.0 - 2026-10-22
 
 - **Who did the work is now part of the record.** A handoff requires `author` and
@@ -43,9 +77,10 @@ Format: Keep a Changelog; versioning: SemVer. Versions are tagged
   broken install.
 - Review is required only over `WF_REVIEW_MAX` changed lines (default 400). Size is
   computed from git over the task's range, excluding `.ai-workflow/`, walking back
-  over trailing state-only commits — so it cannot be declared and is not hidden by
-  how a task's commits are split. A state-only handoff commit is bookkeeping, not
-  unreviewed work.
+  over trailing state-only commits. A state-only handoff commit is bookkeeping,
+  not unreviewed work. (Superseded in 0.3.1: that range was still chosen by how a
+  task's commits were split, so it *was* hidden — see the 1200/300 reproduction
+  above.)
 - The gate no longer fails before reading evidence when a project has configured no
   command; the command comparison is the one check skipped in that case.
 

@@ -183,6 +183,26 @@ def _reject_cycles(tasks: dict[str, dict]) -> None:
         visit(task_id, ())
 
 
+def task_boundaries(ws: Workspace, task_id: str) -> list[str]:
+    """Handoff commits of the other tasks: the boundaries a range cannot cross.
+
+    A missing or unreadable handoff is that task's problem, not this one's: the
+    gate for this task must stay measurable, so the entry is skipped rather than
+    raised. The install anchor is not listed here; `change_base` derives it.
+    """
+    out: list[str] = []
+    for other in sorted(ws.tasks()):
+        if other == task_id:
+            continue
+        try:
+            sha = ws.handoff(other).commit_sha
+        except SchemaError:
+            continue
+        if sha and sha not in out:
+            out.append(sha)
+    return out
+
+
 def needs_review(ws: Workspace, handoff: Handoff) -> bool:
     """Whether this change is big enough to require a reviewer's verdict.
 
@@ -190,7 +210,7 @@ def needs_review(ws: Workspace, handoff: Handoff) -> bool:
     first task as well as its hundredth, and it does not depend on how a task's
     commits happen to be split.
     """
-    base = change_base(ws.root, handoff.commit_sha)
+    base = change_base(ws.root, handoff.commit_sha, task_boundaries(ws, handoff.task_id))
     return diff_size(ws.root, base, handoff.commit_sha) > ws.review_threshold
 
 
@@ -433,7 +453,9 @@ def _needs_review_fact(ws: Workspace, handoff: Handoff, facts: dict[str, str]) -
     evidence alone.
     """
     try:
-        base = change_base(ws.root, handoff.commit_sha)
+        base = change_base(
+            ws.root, handoff.commit_sha, task_boundaries(ws, handoff.task_id)
+        )
         size = diff_size(ws.root, base, handoff.commit_sha)
     except GitError:
         facts["change_size"] = "unreadable, review required"

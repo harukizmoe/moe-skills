@@ -16,6 +16,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
 
 UNBORN = "0" * 40
@@ -28,6 +29,15 @@ STATE_DIR = ".ai-workflow"
 # The one file a project edits; it lives inside STATE_DIR so no project file can
 # collide with it.
 STATE_CONFIG = f"{STATE_DIR}/config.sh"
+# What the installer writes. A commit that added the workflow and touched nothing
+# else is bootstrapping; a commit that mixed real work into the install is not,
+# and is measured from its parent instead. Keep in step with scripts/install.sh.
+INSTALL_PATHS = (
+    f"{STATE_DIR}/",
+    ".omp/",
+    "AGENTS.md",
+    ".gitignore",
+)
 
 
 class GitError(RuntimeError):
@@ -143,48 +153,101 @@ def only_state_between(repo: Path, base: str, rev: str) -> bool:
     return all(touches_only_state(repo, sha) for sha in commits)
 
 
-def code_head(repo: Path, rev: str = "HEAD") -> str:
-    """`rev` with any trailing commits that touched only workflow state removed.
+def commit_files(repo: Path, rev: str) -> list[str]:
+    """Paths one commit changed, root commits included.
 
-    Recording a handoff commits `.ai-workflow/`, which would otherwise make HEAD
-    differ from the handoff's own commit and read as "work landed after review".
-    State commits carry no code, so they are not what that check is about.
+    `git diff <rev>^ <rev>` fails on the repository's first commit, which is the
+    usual shape of an install; `diff-tree --root` lists a root commit's whole tree
+    instead, so the install can be classified rather than silently mishandled.
     """
-    current = rev
-    while True:
-        try:
-            if not touches_only_state(repo, current):
-                return current
-        except GitError:
-            return current
-        ancestors = parents(repo, current)
-        if not ancestors:
-            return current
-        current = ancestors[0]
+    out = _git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", rev)
+    return [line for line in out.splitlines() if line.strip()]
 
 
-def change_base(repo: Path, rev: str) -> str:
+def carries_only_installer_output(repo: Path, rev: str) -> bool:
+    """True when a commit added the workflow and touched nothing else.
+
+    Installer output is vendored tooling, not authored work, so a commit that
+    carried nothing but `INSTALL_PATHS` is where measurement starts *after*.
+    A commit that mixed real work into the install is not this: excluding it would
+    hide that work, so measurement starts at its parent instead.
+    """
+    files = commit_files(repo, rev)
+    if not files:
+        return False
+    return all(any(f == path or f.startswith(path) for path in INSTALL_PATHS) for f in files)
+
+
+def install_anchor(repo: Path, rev: str) -> str | None:
+    """Where the workflow install sits in `rev`'s history, or None if absent.
+
+    The anchor is the first commit that added `STATE_DIR`. When that commit carried
+    only installer output the anchor is the commit itself, so the install is
+    outside the measured range; when it also carried real work the anchor is its
+    parent, because the install must never be skipped past the work it hid.
+
+    The history scan starts at `rev` rather than at a `root..rev` range: the
+    install frequently *is* the root commit, and a range from a later commit
+    misses it.
+    """
+    try:
+        out = _git(
+            repo,
+            "log",
+            "--reverse",
+            "--format=%H",
+            "--diff-filter=A",
+            rev,
+            "--",
+            STATE_DIR,
+        )
+    except GitError:
+        return None
+    added = [line for line in out.splitlines() if line.strip()]
+    if not added:
+        return None
+    install = added[0]
+    if carries_only_installer_output(repo, install):
+        return install
+    parents_of_install = parents(repo, install)
+    return parents_of_install[0] if parents_of_install else None
+
+
+def _distance(repo: Path, ancestor: str, rev: str) -> int:
+    """Commits between `ancestor` and `rev`; larger means older.
+
+    One `rev-list --count` per candidate, which is a handful of candidates per
+    gate: cheap, and exact where a date comparison would be wrong across rebases.
+    """
+    return int(_git(repo, "rev-list", "--count", f"{ancestor}..{rev}").strip() or 0)
+
+
+def change_base(repo: Path, rev: str, boundaries: Iterable[str] = ()) -> str:
     """The commit a task's change starts from, for a handoff naming `rev`.
 
-    A task's evidence and handoff are usually committed after the code, so the
-    handoff commit can touch nothing but `.ai-workflow/`. Walking back over that
-    trailing run finds the commit that carried the actual work; the range then
-    starts at its parent. Measuring `rev` alone would report zero lines and skip
-    review for a large change.
+    The base is the newest strict ancestor of `rev` among the task boundaries
+    the caller supplies (other tasks' handoff commits) and the workflow install
+    anchor. Boundaries are artifacts — recorded claims and install history —
+    rather than the author's commit layout, so splitting a task over more commits
+    cannot shrink the measured range; that was the defect this rule replaces.
+
+    No boundary at all means the honest start is the empty tree: overcounting
+    demands a review that may not have been needed, while undercounting merges
+    code nobody read, and only one of those is recoverable afterwards.
     """
-    current = rev
-    while True:
-        try:
-            if not touches_only_state(repo, current):
-                break
-        except GitError:
-            break
-        ancestors = parents(repo, current)
-        if not ancestors:
-            break
-        current = ancestors[0]
-    head_parents = parents(repo, current)
-    return head_parents[0] if head_parents else EMPTY_TREE
+    if not commit_exists(repo, rev):
+        return EMPTY_TREE
+    candidates: list[str] = []
+    for sha in (*boundaries, install_anchor(repo, rev)):
+        if not sha or sha == rev or sha in candidates:
+            continue
+        if commit_exists(repo, sha) and is_ancestor(repo, sha, rev):
+            candidates.append(sha)
+    if not candidates:
+        return EMPTY_TREE
+    # Newest is the one with the fewest commits between it and `rev`. The sha
+    # tie-break keeps the answer stable if two candidates are equally far away.
+    return max(candidates, key=lambda sha: (-_distance(repo, sha, rev), sha))
 
 
 def commit_tree(repo: Path, rev: str) -> str:

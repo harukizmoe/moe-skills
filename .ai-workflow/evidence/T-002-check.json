@@ -1,0 +1,8 @@
+{
+  "task_id": "T-002",
+  "kind": "check",
+  "exit_code": 0,
+  "command": "python3 scripts/validate_skills.py",
+  "tree": "96103e6f66508f7833c5011f1c36125052a3aed8",
+  "recorded_at": "2026-10-22T14:34:56Z"
+}

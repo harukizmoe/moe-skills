@@ -4,7 +4,7 @@ description: "Initialise a repository-level AI coding workflow in a project you 
 license: MIT
 compatibility: "Requires git, sh, and Python 3.8+. Tested on Linux and macOS. Installs into a repository of any language."
 metadata:
-  version: 0.3.0
+  version: 0.3.1
   owner: harukizmoe
   source: https://github.com/harukizmoe/moe-skills
 ---
@@ -65,9 +65,11 @@ Then, in the project:
    runs the declared commands, records what happened, and gates the result.
    `--author` names the developer agent that did the work, and is required.
 
-Everything under `.ai-workflow/` is excluded from change-size measurement, so
-installing the workflow does not make a project's first task look like a
-thousand-line change.
+Everything under `.ai-workflow/` is excluded from change-size measurement, and a
+commit that carried only installer output (`.ai-workflow/`, `.omp/`, `AGENTS.md`,
+`.gitignore`) is skipped as the range's start, so installing the workflow does not
+make a project's first task look like a thousand-line change. A commit that mixed
+real work into the install is measured from its parent instead.
 
 ## Fill in the contract before writing code
 
@@ -136,8 +138,12 @@ refuses, and the gate refuses with `review-self` if the record was written by
 hand.
 
 Size is computed from git over the task's range, excluding `.ai-workflow/`, so it
-cannot be declared and cannot be raised with a flag. `status` and `gate` print the
-size and the limit, so a skipped review is visible rather than silent.
+cannot be declared and cannot be raised with a flag. The range starts at the
+newest task boundary behind the handoff — another task's handoff commit, or the
+workflow install — not at the parent of the last commit that touched code, so a
+task split over five commits is measured as all five rather than as the last one.
+`status` and `gate` print the size and the limit, so a skipped review is visible
+rather than silent.
 
 ## Check state, never ask
 
