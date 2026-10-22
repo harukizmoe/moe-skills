@@ -69,3 +69,29 @@ holds.
   fix does not.
 - Alternatives rejected: `0` (a review round for every typo); disabling the limit
   (deletes the only role separation the kit offers).
+
+## D-006 The change-size range starts at a derived task boundary
+
+- Date: 2026-10-22
+- Decision: `change_base` returns the newest strict ancestor of the handoff
+  among (a) other tasks' handoff commits and (b) the commit that installed the
+  workflow — never the handoff's own commit, never the parent of "the last commit
+  that touched code".
+- Why: 0.3.0 measured only the last commit of a task. Reproduced: 1200 lines as
+  four 300-line commits measured `300 lines, no review under 400` and gated green
+  with no reviewer. The size was read from git, but *which range* was chosen by
+  the author's commit layout, so "size cannot be declared" was false in practice.
+  Task boundaries are artifacts (recorded handoff claims, install history) rather
+  than an authorial choice, so they restore the invariant.
+- Why the install commit is skipped, not its parent: installer output is vendored
+  tooling, and counting it makes bootstrapping look like authored work. It is
+  skipped only when the commit carried nothing else; a commit that mixed real
+  work into the install falls back to its parent, so the work is counted.
+- Why overcount is acceptable: an earlier base can demand a review that was not
+  needed. A later base can merge code nobody read. Only one of those is
+  recoverable after the fact.
+- Alternatives rejected: recording `base` in the handoff (`finish` would write
+  it, so it becomes a declared value an agent can shrink); requiring one commit
+  per task (unenforceable — `finish` cannot know how many commits were the
+  author's); measuring every commit authored after the last handoff (breaks when
+  a project's history has no handoffs yet, and turns unrelated work into size).
