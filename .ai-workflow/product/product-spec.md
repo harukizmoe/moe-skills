@@ -97,6 +97,32 @@ Out of scope for T-002:
     defect, the new rule, and the safe-direction argument; this repository's
     installed `.ai-workflow/gate/` is re-synced so gate and source agree.
 
+### T-002 round 2 (review r1: REV-001 blocker, REV-002 major)
+
+Review round 1 showed a task boundary cannot carry the whole guarantee: a
+sibling handoff is a file the same agent writes (REV-001), and an honest parallel
+task's handoff landing mid-task still bounds the range to the tail (REV-002).
+D-007 adds the invariant that makes the boundary safe to trust: **no commit
+outside `.ai-workflow/` may be exempt from measurement**.
+
+12. The gate refuses with `uncovered-commits` when any commit between the install
+    anchor and the gated handoff touches a non-state path and falls inside no
+    task's measured range; the problem names the shas and the paths.
+13. REV-001's reproduction (a sibling handoff naming an interior commit of this
+    task's own work) is refused, not silently measured at 300 lines.
+14. REV-002's reproduction (an honest parallel task handing off mid-task) is
+    refused the same way, rather than undercounting at 900/600/300.
+15. A sequential multi-task repository still gates green: boundaries partition the
+    history, coverage finds no gap, and no task pays for another's work.
+16. `INSTALL_PATHS` cannot drift from `install.sh` silently: a test installs the
+    kit into a temporary repository with the real script and asserts the resulting
+    commit is classified as installer output.
+17. Every case in `tests/test_change_base.py` states whether it is a regression
+    test (fails under 0.3.0) or a guard (passes under both), per the file's own
+    docstring; REV-003's two unlabelled cases are labelled.
+18. The changelog records the boundary rule and the coverage invariant together,
+    including the residual limit D-007 states.
+
 ## Open questions
 
 None before approval.

@@ -95,3 +95,39 @@ holds.
   per task (unenforceable — `finish` cannot know how many commits were the
   author's); measuring every commit authored after the last handoff (breaks when
   a project's history has no handoffs yet, and turns unrelated work into size).
+
+## D-007 Boundaries are trusted because the task graph is; coverage is what the gate checks
+
+- Date: 2026-10-22
+- Decision: keep D-006's task-boundary rule, and add a **coverage check**: every
+  commit between the install anchor and the gated handoff that touches anything
+  outside `.ai-workflow/` must fall inside some task's measured range. Uncovered
+  commits refuse the gate as `uncovered-commits`, naming the shas.
+- Why: review round 1 found D-006 insufficient in two ways that are the same
+  defect. (a) A sibling handoff is a file the same agent can write, so a forged
+  `T-9` naming an interior commit becomes the base — 300 lines reported for 1200.
+  (b) Even with honest artifacts, a genuinely parallel task's handoff landing
+  mid-task bounds this task's range to its tail — three of four legal interleavings
+  undercount. D-006 chose boundaries because they are "artifacts rather than an
+  authorial choice", which was wrong on the facts: a handoff is exactly as
+  writable as the `base` field D-006 rejected.
+  A per-task size rule cannot fix this, because "where did this task start" is not
+  recoverable from one task's artifacts. What *is* checkable is the global
+  invariant: no commit may be exempt from measurement. Under it, a boundary that
+  cuts off work leaves that work uncovered and the gate refuses.
+- What it costs a forger: to shrink a task, the work must be claimed by another
+  task, which must then itself have evidence, a handoff naming a commit, and pass
+  its own gate at its own measured size. The free lunch (write one JSON, report
+  300) becomes a fabricated task per commit, each measured and each refusable.
+- Residual limit, stated rather than hidden: an agent that may write
+  `tasks/tasks.json` can partition work into many small tasks and never trigger
+  review. The task graph is the coordinator's artifact, and no local check can
+  prove who wrote a file — the same limit recorded for `--author` in 0.3.0. The
+  gate's job is to make the cheap trick expensive and the claim attributable, not
+  to be a security boundary against the operator.
+- Alternatives rejected: validating that a sibling boundary is "the tip of that
+  task's work" (true even for a forged handoff, so it catches nothing); refusing
+  barriers from tasks that are not `merged` (an ordering dependency between
+  unrelated tasks, and a forged task can reach `merged`); measuring from the
+  install for every task (punishes every task after the first with the whole
+  history, so nobody would leave it on).
