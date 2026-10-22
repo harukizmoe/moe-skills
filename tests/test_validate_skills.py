@@ -194,6 +194,100 @@ class ValidatorTest(unittest.TestCase):
         write(script, "#!/bin/sh\nif [ 1 = 1 ]; then\n", mode=0o755)
         self.assertFailsNaming(script, "syntax")
 
+    def test_shell_syntax_error_without_extension(self) -> None:
+        """REV-001: the shebang, not the name, makes a script shell."""
+        skill_dir = make_skill(self.root, "alpha")
+        script = skill_dir / "scripts" / "run"
+        write(script, "#!/bin/bash\nfor i in 1 2; do\n", mode=0o755)
+        self.assertFailsNaming(script, "syntax")
+
+    def test_non_shell_extensionless_file_is_not_parsed_as_shell(self) -> None:
+        """A python helper is executable and valid; `bash -n` must not judge it."""
+        skill_dir = make_skill(self.root, "alpha")
+        write(skill_dir / "scripts" / "helper", "#!/usr/bin/env python3\nprint(1)\n", mode=0o755)
+        code, out, err = run_validator(self.root)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines(), ["ok: alpha"])
+
+    def test_dangling_symlink_in_scripts(self) -> None:
+        """REV-002: a link to a missing file is not a file, and is not skipped."""
+        skill_dir = make_skill(self.root, "alpha")
+        link = skill_dir / "scripts" / "gone.sh"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(skill_dir / "scripts" / "nowhere")
+        self.assertFailsNaming(link, "dangling")
+
+    def test_directory_in_scripts(self) -> None:
+        """REV-002: a nested directory is reported, not walked or ignored."""
+        skill_dir = make_skill(self.root, "alpha")
+        nested = skill_dir / "scripts" / "helpers"
+        nested.mkdir(parents=True)
+        self.assertFailsNaming(nested, "not a regular file")
+
+    def test_angle_bracket_link(self) -> None:
+        """REV-003: `](<references/x.md>)` is a link like any other."""
+        skill_dir = make_skill(self.root, "alpha")
+        text = frontmatter("alpha") + "\nSee [p](<references/missing.md>?x=1#top).\n"
+        write(skill_dir / "SKILL.md", text)
+        self.assertFailsNaming(skill_dir / "SKILL.md", "references/missing.md")
+
+        write(skill_dir / "references" / "missing.md", "# ok\n")
+        code, _, err = run_validator(self.root)
+        self.assertEqual(code, 0, err)
+
+    def test_reference_definition_link(self) -> None:
+        """REV-003: `[label]: references/x.md` is checked too."""
+        skill_dir = make_skill(self.root, "alpha")
+        text = frontmatter("alpha") + "\nSee [protocol][p].\n\n[p]: ./references/absent.md\n"
+        write(skill_dir / "SKILL.md", text)
+        self.assertFailsNaming(skill_dir / "SKILL.md", "references/absent.md")
+
+        write(skill_dir / "references" / "absent.md", "# ok\n")
+        code, _, err = run_validator(self.root)
+        self.assertEqual(code, 0, err)
+
+    def test_external_and_inter_skill_links_are_ignored(self) -> None:
+        skill_dir = make_skill(self.root, "alpha")
+        text = (
+            frontmatter("alpha")
+            + "\n[site](https://example.com/references/x.md)\n"
+            + "[other](../beta/references/x.md)\n"
+            '[def]: https://example.com/tests/x.md\n'
+        )
+        write(skill_dir / "SKILL.md", text)
+        code, _, err = run_validator(self.root)
+        self.assertEqual(code, 0, err)
+
+    def test_double_quoted_description_with_escape(self) -> None:
+        """REV-004: the `json.loads` branch decodes escapes, not just strips quotes."""
+        skill_dir = make_skill(self.root, "alpha")
+        text = (
+            "---\n"
+            "name: alpha\n"
+            'description: "He said \\"hi\\" — ok"\n'
+            "metadata:\n"
+            "  version: 1.0.0\n"
+            "---\n"
+        )
+        write(skill_dir / "SKILL.md", text)
+        code, out, err = run_validator(self.root)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines(), ["ok: alpha"])
+        # And the decoded value is what the field rule sees.
+        data, findings = validator.parse_frontmatter(text, skill_dir / "SKILL.md")
+        self.assertEqual(findings, [])
+        self.assertEqual(data["description"], 'He said "hi" — ok')
+
+    def test_malformed_escape_in_quoted_value(self) -> None:
+        """REV-004: a bad escape is refused with its line, never guessed at."""
+        skill_dir = make_skill(self.root, "alpha")
+        write(
+            skill_dir / "SKILL.md",
+            '---\nname: alpha\ndescription: "bad \\q escape"\nmetadata:\n  version: 1.0.0\n---\n',
+        )
+        _, _, err = self.assertFailsNaming(skill_dir / "SKILL.md", "double-quoted")
+        self.assertIn(":3:", err)
+
     # -- parser rules -------------------------------------------------------
 
     def test_frontmatter_must_open_with_fence(self) -> None:

@@ -43,9 +43,19 @@ VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
 # Frontmatter keys are plain identifiers; quoting or spaces would need a real
 # YAML parser to interpret, so they are refused rather than guessed.
 KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
-# A local markdown link target: `](references/...)`, `](./scripts/...)`, etc.
+# Local markdown link targets, in the three forms markdown allows:
+#   [a](references/x.md)         inline
+#   [a](<references/x.md>)       inline with an angle-bracket destination
+#   [a]: references/x.md         reference definition, at line start
 # `#fragment` and `?query` are stripped before the path is resolved.
-LINK_RE = re.compile(r"\]\(\s*((?:\./)?(?:references|scripts|tests)/[^)\s>]*)")
+INLINE_LINK_RE = re.compile(r"\]\(\s*(?:<([^>\n]*)>|([^)\s>]+))")
+REF_LINK_RE = re.compile(r"^ {0,3}\[[^\]\n]+\]:[ \t]*(?:<([^>\n]*)>|(\S+))", re.MULTILINE)
+LOCAL_PREFIXES = ("./references/", "./scripts/", "./tests/",
+                  "references/", "scripts/", "tests/")
+# Interpreters whose syntax `bash -n` is an acceptable check for. A `#!` naming
+# something else (python, node, zsh) is left to its own tooling: judging a
+# language bash does not parse would report a false error.
+SHELLS = frozenset({"sh", "bash", "dash", "ksh", "ash", "mksh"})
 FENCE = "---"
 
 
@@ -158,37 +168,81 @@ def parse_frontmatter(text: str, path: Path) -> tuple[dict, list[Finding]]:
     return data, findings
 
 
+def link_targets(text: str) -> list[str]:
+    """Every inline and reference-style link destination in ``text``."""
+    targets: list[str] = []
+    for match in INLINE_LINK_RE.finditer(text):
+        # Group 1 is the angle-bracket form, group 2 the bare form.
+        targets.append(match.group(1) if match.group(1) is not None else match.group(2))
+    for match in REF_LINK_RE.finditer(text):
+        targets.append(match.group(1) if match.group(1) is not None else match.group(2))
+    return targets
+
+
 def check_links(text: str, skill_dir: Path, skill_md: Path) -> list[Finding]:
-    """Every local references/scripts/tests link must resolve inside the skill."""
+    """Every local references/scripts/tests link must resolve inside the skill.
+
+    The scope is deliberately narrow: `skills/...` links point at another skill
+    and external URLs are not this check's business, so only destinations that
+    start with one of those three directories are resolved.
+    """
     findings: list[Finding] = []
-    for match in LINK_RE.finditer(text):
-        target = re.split(r"[#?]", match.group(1), maxsplit=1)[0]
-        if target == "":
+    for raw in link_targets(text):
+        target = re.split(r"[#?]", raw.strip(), maxsplit=1)[0]
+        if not target.startswith(LOCAL_PREFIXES):
             continue
         # Normalize first: OS path resolution needs every intermediate
         # component to exist, so `scripts/../references/x.md` would fail merely
         # because the skill has no `scripts/` directory.
-        target = os.path.normpath(target)
+        target = os.path.normpath(target.removeprefix("./"))
         if not (skill_dir / target).exists():
             findings.append(Finding(skill_md, f"local link target not found: {target}"))
     return findings
 
 
+def looks_like_shell(entry: Path) -> bool:
+    """A `*.sh` name, or a `#!` line that names a shell interpreter."""
+    if entry.name.endswith(".sh"):
+        return True
+    try:
+        with entry.open("rb") as handle:
+            first = handle.readline(200)
+    except OSError:
+        return False
+    if not first.startswith(b"#!"):
+        return False
+    # `#!/usr/bin/env bash -e`, `#!/bin/sh`, `#!/usr/bin/env -S dash` all count.
+    words = first[2:].decode("utf-8", "replace").split()
+    return any(os.path.basename(word) in SHELLS for word in words if not word.startswith("-"))
+
+
 def check_scripts(skill_dir: Path) -> list[Finding]:
-    """Files under scripts/ must be executable, and *.sh must parse."""
+    """Entries under scripts/ must be executable regular files; shells must parse.
+
+    The replaced CI ran `bash -n` over every entry, not just `*.sh`, so an
+    extension-less script with a syntax error has to fail here too: the trigger
+    is the shebang, not the name. Directories are reported rather than walked —
+    a nested tree under scripts/ is not a layout the contract describes.
+    """
     findings: list[Finding] = []
     scripts_dir = skill_dir / "scripts"
     if not scripts_dir.is_dir():
         return findings
     bash = shutil.which("bash")
     for entry in sorted(scripts_dir.iterdir()):
+        # `exists()` follows symlinks: false here means a dangling one, which is
+        # exactly the case a bare `is_file()` check would drop on the floor.
+        if not entry.exists():
+            findings.append(Finding(entry, "dangling symlink"))
+            continue
         if not entry.is_file():
+            findings.append(Finding(entry, "not a regular file"))
             continue
         # Check the mode bits, not os.access: the latter ignores them for root.
         if not (entry.stat().st_mode & 0o111):
             findings.append(Finding(entry, "not executable"))
         # A missing bash is not this repository's failure; skip that half.
-        if bash and entry.name.endswith(".sh"):
+        if bash and looks_like_shell(entry):
             proc = subprocess.run(
                 [bash, "-n", str(entry)],
                 capture_output=True,
