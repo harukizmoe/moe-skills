@@ -1,0 +1,19 @@
+{
+  "tasks": [
+    {
+      "id": "T-001",
+      "title": "Replace the inline Ruby skill validator with scripts/validate_skills.py",
+      "depends_on": [],
+      "acceptance": [
+        "python3 scripts/validate_skills.py exits 0 on the committed tree and prints one 'ok: <name>' line per skill directory",
+        "a missing SKILL.md, a name that differs from its directory, a duplicate name, an empty description, a non-X.Y.Z metadata.version, a missing CHANGELOG.md, a dangling local link under references/, scripts/ or tests/, a non-executable scripts/* file, and a shell syntax error each exit non-zero naming the offending path",
+        ".github/workflows/validate.yml runs python3 scripts/validate_skills.py and contains no ruby setup step and no inline YAML parsing",
+        "the validator imports the Python standard library only",
+        "python3 -m unittest discover -s tests -t . passes, with a test per violation above plus a clean-sample case that asserts exit 0",
+        "no fixture skill is committed under skills/ or anywhere the validator walks",
+        ".ai-workflow/config.sh sets WF_TEST and WF_CHECK to real, passing commands for this repository",
+        "README.md names python3 scripts/validate_skills.py as the local structure check"
+      ]
+    }
+  ]
+}

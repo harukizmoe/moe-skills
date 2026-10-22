@@ -1,0 +1,12 @@
+{
+  "task_id": "T-001",
+  "commit_sha": "d3f13f3515611c2748627a47842df0fc7473c317",
+  "tree": "a5ed0d00b1fae88014ce2882b98a35a674d8a413",
+  "evidence": [
+    ".ai-workflow/evidence/T-001-test.json",
+    ".ai-workflow/evidence/T-001-check.json"
+  ],
+  "author": "DevT-001",
+  "author_role": "developer",
+  "recorded_at": "2026-10-22T07:25:58Z"
+}

@@ -37,7 +37,9 @@ Update with `npx skills update`.
 - Version each skill independently (SemVer); tag `herdr-collab/vX.Y.Z`;
   changelog per skill (`CHANGELOG.md`).
 - `main` must always be installable. Behavior changes go through PRs.
-- CI validates structure on every push/PR (`.github/workflows/validate.yml`).
+- Local structure check: `python3 scripts/validate_skills.py` — the same script
+  CI runs (`.github/workflows/validate.yml`). Standard library only; it needs no
+  install. Tests for the validator: `python3 -m unittest discover -s tests -t .`.
 
 ## License
 
