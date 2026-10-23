@@ -180,8 +180,35 @@ Steps:
   gate the task
 
 Expected:
-  still refused with `review-missing`: the range walks back over the state-only
-  commits and inherits the size of the work they describe.
+  still refused with `review-missing`: the range starts at the task's boundary and
+  the evidence and handoff commits are state, so the whole work is counted.
+
+## CASE: a parallel task does not shrink the range
+
+Given:
+  `WF_REVIEW_MAX="10"`, tasks `T-A` and `T-B` with no dependency between them
+
+Steps:
+  commit `T-A`'s first half, then `T-B`'s whole work and its settled handoff, then
+  `T-A`'s second half and handoff
+  gate `T-A`
+
+Expected:
+  `T-A`'s size counts both halves, so it is refused with `review-missing`.
+  `T-B` is not a dependency, so its handoff cannot bound `T-A`'s range.
+
+## CASE: a dependency must be settled to bound a range
+
+Given:
+  `WF_REVIEW_MAX="10"`, `T-B` depends on `T-A`, and `T-A` has a handoff whose
+  commit has no passing evidence
+
+Steps:
+  gate `T-B`
+
+Expected:
+  refused with `boundary-unsettled`, naming `T-A` and the missing evidence, and
+  `T-A`'s handoff does not bound `T-B`'s range.
 
 ## CASE: a state-only commit after the handoff is not new work
 

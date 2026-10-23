@@ -6,20 +6,27 @@ Format: Keep a Changelog; versioning: SemVer. Versions are tagged
 
 ## 0.3.1 - 2026-10-22
 
-- **A task's change size is measured from a task boundary, not from its last
+- **A task's change size is measured from an earned boundary, not from its last
   commit.** The range now starts at the newest strict ancestor of the handoff
-  among the other tasks' handoff commits and the workflow install; 0.3.0 walked
-  back over trailing state-only commits and started at the parent of the last
-  commit that touched code, so a task spread over several commits was measured as
-  its final commit alone.
+  among the task's **settled dependencies** and the workflow install; 0.3.0
+  walked back over trailing state-only commits and started at the parent of the
+  last commit that touched code, so a task spread over several commits was
+  measured as its final commit alone.
 - The defect, reproduced on a clean repository with `WF_REVIEW_MAX=400`: 1200
   lines delivered as four 300-line commits reported `300 lines, no review under
   400` and gated green with no reviewer; 500 + 5 lines reported `5`. The size was
   read from git, but which range was read was chosen by the author's commit
   layout, so the kit's own claim that size "cannot be declared" was false in
-  practice. `change_base` is therefore derived from artifacts — recorded handoff
-  claims and install history — rather than from how the commits happen to be
-  split. Both the printed `change_size` fact and the merge decision read it.
+  practice. Both the printed `change_size` fact and the merge decision read the
+  same derived range.
+- **A boundary must be earned.** Only `depends_on` entries may bound a range, and
+  only once that dependency is settled: evidence green against its own tree, plus
+  an approved review of its own commit when its size required one. Anything else
+  draws `boundary-unsettled`. A handoff naming an interior commit of someone
+  else's work therefore buys nothing until its author produces the evidence and
+  the review that commit needs — the free "write one JSON, report 300" becomes a
+  full review round. Work from a sibling that is not a declared dependency is
+  counted rather than assumed to be behind the range.
 - An install is excluded only when it carried nothing else: a commit that added
   `.ai-workflow/` and touched only `.ai-workflow/`, `.omp/`, `AGENTS.md` and
   `.gitignore` is skipped past, because vendored tooling is not authored work. A
@@ -30,13 +37,19 @@ Format: Keep a Changelog; versioning: SemVer. Versions are tagged
 - **Overcounting is the safe direction.** An earlier base can demand a review that
   was not needed; a later base can merge code nobody read. Only the first is
   recoverable after the fact, so a range with no boundary at all measures from the
-  empty tree.
+  empty tree, and a parallel task measures from further back instead of being cut
+  short. Declaring the dependency is how a coordinator makes the range exact.
 - A task whose handoff cannot be read no longer breaks another task's
-  measurement: boundaries skip unreadable handoffs, which remain that task's own
-  gate failure.
+  measurement: it is skipped as a boundary, and a declared dependency in that
+  state refuses the dependent task with `boundary-unsettled` instead.
 - Behavior change to expect on upgrade: previously-settled tasks may now read
-  larger, and a change that was measured as small because of its commit layout
-  will ask for a reviewer.
+  larger, a change that was measured as small because of its commit layout will
+  ask for a reviewer, and a task whose declared dependency is not yet settled is
+  refused until that dependency's own gate passes.
+- Residual limit: whoever writes `tasks.json` can still declare a dependency chain
+  that partitions work into small pieces. Each piece must then pass its own gate
+  at its own measured size, and no local check can prove who wrote a file — the
+  same limit recorded for `--author`.
 
 ## 0.3.0 - 2026-10-22
 

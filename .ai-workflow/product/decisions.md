@@ -99,6 +99,9 @@ holds.
 ## D-007 Boundaries are trusted because the task graph is; coverage is what the gate checks
 
 - Date: 2026-10-22
+- Status: **withdrawn by D-008.** It was measured wrong: every range runs from a
+  boundary to a handoff, so the ranges tile the history and the union is always
+  complete (`uncovered: {}` on both review reproductions). Kept as history.
 - Decision: keep D-006's task-boundary rule, and add a **coverage check**: every
   commit between the install anchor and the gated handoff that touches anything
   outside `.ai-workflow/` must fall inside some task's measured range. Uncovered

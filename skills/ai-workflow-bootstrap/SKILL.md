@@ -35,6 +35,7 @@ two cases measurably different:
 | Claimed success, no recorded run | `evidence-missing` |
 | Evidence recorded before a later edit | `evidence-stale` |
 | A record naming a command the project never declared | `evidence-command` |
+| A dependency whose handoff cannot bound this task's range | `boundary-unsettled` |
 | Approval of commit A, gate of commit B | `review-stale` |
 | A command that fails when the gate re-runs it | `rerun FAILED` |
 | A task "marked done" without artifacts | impossible: state is derived |
@@ -139,11 +140,17 @@ hand.
 
 Size is computed from git over the task's range, excluding `.ai-workflow/`, so it
 cannot be declared and cannot be raised with a flag. The range starts at the
-newest task boundary behind the handoff — another task's handoff commit, or the
-workflow install — not at the parent of the last commit that touched code, so a
-task split over five commits is measured as all five rather than as the last one.
-`status` and `gate` print the size and the limit, so a skipped review is visible
-rather than silent.
+newest boundary behind the handoff — a **settled dependency's** handoff commit, or
+the workflow install — not at the parent of the last commit that touched code, so
+a task split over five commits is measured as all five rather than as the last one.
+
+A boundary must be earned. Only `depends_on` entries count, and only once that
+dependency is settled: evidence green against its own tree, and an approved review
+of its own commit if its size required one. Otherwise the gate refuses this task
+with `boundary-unsettled`. Work from a task you did not declare as a dependency is
+therefore never assumed to be behind you — it is counted, which can ask for a
+review you would have escaped by declaring the dependency. `status` and `gate`
+print the size and the limit, so a skipped review is visible rather than silent.
 
 ## Check state, never ask
 

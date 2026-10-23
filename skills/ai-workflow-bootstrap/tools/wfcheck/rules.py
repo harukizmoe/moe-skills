@@ -39,6 +39,9 @@ REQUIRED_EVIDENCE = ("test", "check")
 # minutes. Over it, a reviewer must name the commit. The number is a project
 # decision, so `.ai-workflow/config.sh` supplies it; this is the default.
 DEFAULT_REVIEW_THRESHOLD = 400
+# Distinguishes "not asked yet" from "asked, and it can bound" (None) in the
+# per-workspace settled memo.
+_UNSET = object()
 
 
 @dataclass(frozen=True)
@@ -79,6 +82,10 @@ class Workspace:
         self.root = root
         self.flow = root / ".ai-workflow"
         self.review_threshold = _review_threshold(root)
+        # Whether a dependency is settled is asked repeatedly while one gate runs
+        # (its size, its boundaries, the report), and each answer walks git. One
+        # answer per task per workspace is enough: nothing here is written to.
+        self.settled_cache: dict[str, str | None] = {}
 
     def path(self, *parts: str) -> Path:
         return self.flow.joinpath(*parts)
@@ -183,24 +190,123 @@ def _reject_cycles(tasks: dict[str, dict]) -> None:
         visit(task_id, ())
 
 
-def task_boundaries(ws: Workspace, task_id: str) -> list[str]:
-    """Handoff commits of the other tasks: the boundaries a range cannot cross.
+def _settled(ws: Workspace, task_id: str, handoff: Handoff) -> str | None:
+    """Why `task_id` cannot bound another task's range, or None if it can.
 
-    A missing or unreadable handoff is that task's problem, not this one's: the
-    gate for this task must stay measurable, so the entry is skipped rather than
-    raised. The install anchor is not listed here; `change_base` derives it.
+    A boundary cuts a range in half, so it has to be a *settled* claim rather than
+    any recorded commit: passing evidence at the commit's own tree, and — if the
+    change was big enough to need one — an approved review of that exact commit. A
+    sibling handoff naming an interior commit of someone else's work is not
+    settled, so it buys nothing unless its author also produces the evidence and
+    the review.
+
+    The size is measured the way that dependency's own gate measures it
+    (`task_boundaries`), not from further back: a boundary must not be judged
+    small by a range the gate would judge large. Chains therefore resolve one
+    level at a time, memoized per workspace, and `_reject_cycles` guarantees the
+    graph is a DAG, so this terminates.
     """
-    out: list[str] = []
-    for other in sorted(ws.tasks()):
-        if other == task_id:
-            continue
+    cached = ws.settled_cache.get(task_id, _UNSET)
+    if cached is not _UNSET:
+        return cached  # type: ignore[return-value]
+    reason = _settled_uncached(ws, task_id, handoff)
+    ws.settled_cache[task_id] = reason
+    return reason
+
+
+def _settled_uncached(ws: Workspace, task_id: str, handoff: Handoff) -> str | None:
+    try:
+        reviews = ws.reviews(task_id)
+    except SchemaError as exc:
+        return str(exc)
+    kinds = set()
+    for rel in handoff.evidence:
         try:
-            sha = ws.handoff(other).commit_sha
+            evidence = Evidence.load(ws._resolve(rel))
         except SchemaError:
             continue
-        if sha and sha not in out:
-            out.append(sha)
+        if evidence.exit_code == 0 and evidence.tree == handoff.tree:
+            kinds.add(evidence.kind)
+    missing = [kind for kind in REQUIRED_EVIDENCE if kind not in kinds]
+    if missing:
+        return f"no passing {', '.join(missing)} evidence at tree {handoff.tree[:12]}"
+    try:
+        big = _needs_review_with(ws, handoff, task_boundaries(ws, task_id))
+    except GitError:
+        return "change size unreadable"
+    if not big:
+        return None
+    latest = reviews[-1] if reviews else None
+    if latest is None:
+        return "over the review limit with no review"
+    if latest.verdict != "approved":
+        return f"latest review r{latest.round} is {latest.verdict}"
+    if latest.reviewed_sha != handoff.commit_sha:
+        return f"latest review r{latest.round} covers another commit"
+    if any(finding.severity == "blocker" for finding in latest.findings):
+        return f"r{latest.round} lists blockers"
+    return None
+
+
+def task_boundaries(ws: Workspace, task_id: str) -> list[str]:
+    """The handoff commits a task's range may start from: its *settled* deps.
+
+    Only declared dependencies count, and only once they are settled. A task
+    running in parallel with this one therefore does not cut its range short; the
+    range starts further back and the change reads larger, which is the direction
+    that costs a review rather than a merge. Declaring the dependency makes the
+    boundary exact.
+
+    A dependency that has not started (no handoff) is not a boundary: it cannot
+    bound work that has not happened. A dependency with an unreadable handoff is
+    likewise skipped here rather than raised — that handoff is its own gate
+    failure, and it refuses the dependent task via `boundary-unsettled`.
+    """
+    out: list[str] = []
+    for dep in ws.tasks().get(task_id, {}).get("depends_on", []):
+        try:
+            handoff = ws.handoff(dep)
+        except SchemaError:
+            continue
+        if handoff.commit_sha and _settled(ws, dep, handoff) is None:
+            if handoff.commit_sha not in out:
+                out.append(handoff.commit_sha)
     return out
+
+
+def boundary_problems(ws: Workspace, task_id: str) -> list[Problem]:
+    """`boundary-unsettled` for each dependency that cannot bound the range.
+
+    Stated as a problem rather than left to the silent effect of skipping the
+    boundary: the dependent task would still be measured (from further back and
+    therefore larger), but the coordinator should learn why the number is what it
+    is rather than discover it after the review round.
+    """
+    problems: list[Problem] = []
+    for dep in ws.tasks().get(task_id, {}).get("depends_on", []):
+        if not ws.path("handoffs", f"{dep}.json").is_file():
+            # No handoff at all is `dependency-open`'s job: the dependency has not
+            # started, and there is no boundary claim to judge.
+            continue
+        try:
+            handoff = ws.handoff(dep)
+        except SchemaError as exc:
+            problems.append(Problem("boundary-unsettled", f"dependency {dep} is unreadable: {exc}"))
+            continue
+        reason = _settled(ws, dep, handoff)
+        if reason is not None:
+            problems.append(
+                Problem(
+                    "boundary-unsettled",
+                    f"dependency {dep} cannot bound this task's range: {reason}",
+                )
+            )
+    return problems
+
+
+def _needs_review_with(ws: Workspace, handoff: Handoff, boundaries: list[str]) -> bool:
+    base = change_base(ws.root, handoff.commit_sha, boundaries)
+    return diff_size(ws.root, base, handoff.commit_sha) > ws.review_threshold
 
 
 def needs_review(ws: Workspace, handoff: Handoff) -> bool:
@@ -210,8 +316,9 @@ def needs_review(ws: Workspace, handoff: Handoff) -> bool:
     first task as well as its hundredth, and it does not depend on how a task's
     commits happen to be split.
     """
-    base = change_base(ws.root, handoff.commit_sha, task_boundaries(ws, handoff.task_id))
-    return diff_size(ws.root, base, handoff.commit_sha) > ws.review_threshold
+    return _needs_review_with(
+        ws, handoff, task_boundaries(ws, handoff.task_id)
+    )
 
 
 def task_state(ws: Workspace, task_id: str, tasks: dict[str, dict] | None = None) -> str:
@@ -258,6 +365,11 @@ def task_state(ws: Workspace, task_id: str, tasks: dict[str, dict] | None = None
     except GitError:
         # A change whose size cannot be measured is treated as needing review.
         big = True
+    # A task refused for an unsettled dependency is not merged, however small its
+    # own change is: the state is read by `status` and by dependents, so it must
+    # not say "merged" about a task whose gate refuses.
+    if any(p.code == "boundary-unsettled" for p in boundary_problems(ws, task_id)):
+        return "revise"
     if on_head:
         return "review" if big and not reviewed else "merged"
     if (reviewed or not big) and commit_exists(ws.root, handoff.commit_sha):
@@ -325,6 +437,15 @@ def gate(
     # so a coordinator can see it, and compared below so one agent cannot both
     # implement and approve.
     facts["author"] = f"{handoff.author} ({handoff.author_role})"
+
+    # A dependency may bound this task's range only once it is settled, so a
+    # dependency that cannot bound it is named here: the size was measured from
+    # further back, and the reason belongs in the report rather than in the
+    # difference between two numbers.
+    try:
+        problems.extend(boundary_problems(ws, task_id))
+    except SchemaError as exc:
+        problems.append(Problem("boundary-unsettled", str(exc)))
 
     head = head_sha(ws.root)
     facts["head"] = head[:12] if head != UNBORN else "(unborn)"

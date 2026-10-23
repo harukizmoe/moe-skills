@@ -1,20 +1,27 @@
-"""Regression tests for how much review a change needs (the change-size range).
+"""Tests for how much review a change needs (the change-size range).
 
-The range is chosen by the gate, not by the author: `change_base` starts at the
-newest task boundary — another task's handoff commit, or the workflow install —
-so the number of commits a task happens to be split into cannot shrink it.
+The range is chosen by the gate, not by the author. `change_base` starts at the
+newest boundary behind the handoff, and a boundary is only a *settled* declared
+dependency: a task running in parallel does not cut the range short, and a
+handoff naming someone else's interior commit buys nothing until its author also
+produces the evidence and the review that commit needs.
 
 Every case builds its repository in a temporary directory, as D-003 requires,
 and imports the gate from the skill source so the tests cover what installs.
 
-Each case names the rule it distinguishes. A case that holds under the old
-"parent of the last commit that touched code" rule as well is a guard for a
-mistake the new rule makes easy, not a regression test, and says so.
+Each case states its standing against 0.3.0 in a line starting `Regression:` or
+`Guard:` (or `New rule:` where 0.3.0 has no equivalent call at all):
+
+* regression - fails under 0.3.0 ("parent of the last commit that touched code"),
+  so it is a real test of this change;
+* guard      - passes under both rules; it pins a property the new rule makes
+  easy to lose, and is not evidence the defect is fixed.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -22,17 +29,24 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-TOOLS = REPO_ROOT / "skills" / "ai-workflow-bootstrap" / "tools"
+SKILL = REPO_ROOT / "skills" / "ai-workflow-bootstrap"
+TOOLS = SKILL / "tools"
 sys.path.insert(0, str(TOOLS))
 
 from wfcheck.gitinfo import (  # noqa: E402
     EMPTY_TREE,
     change_base,
     commit_tree,
+    carries_only_installer_output,
     diff_size,
     install_anchor,
 )
-from wfcheck.rules import Workspace, gate, task_boundaries  # noqa: E402
+from wfcheck.rules import (  # noqa: E402
+    Workspace,
+    gate,
+    needs_review,
+    task_boundaries,
+)
 
 TASK = "T-1"
 
@@ -73,8 +87,12 @@ class Repo:
         self.git("commit", "-q", "--allow-empty", "-m", message)
         return self.git("rev-parse", "HEAD")
 
-    def write_tasks(self, ids: list[str]) -> None:
-        tasks = [{"id": task_id, "title": task_id, "depends_on": []} for task_id in ids]
+    def write_tasks(self, ids: list[str], deps: dict[str, list[str]] | None = None) -> None:
+        deps = deps or {}
+        tasks = [
+            {"id": task_id, "title": task_id, "depends_on": deps.get(task_id, [])}
+            for task_id in ids
+        ]
         self.write(".ai-workflow/tasks/tasks.json", json.dumps({"tasks": tasks}, indent=2))
 
     def configure(self, review_max: int | None = None) -> None:
@@ -95,15 +113,68 @@ class Repo:
             self.write(rel, text)
         return self.commit("chore: install the workflow")
 
-    def handoff(self, task_id: str, sha: str | None = None, message: str = "chore: evidence") -> str:
+    def evidence(self, task_id: str, sha: str, kind: str = "test") -> str:
+        """Record a passing evidence run against `sha`'s own tree."""
+        rel = f".ai-workflow/evidence/{task_id}-{kind}.json"
+        self.write(
+            rel,
+            json.dumps(
+                {
+                    "task_id": task_id,
+                    "kind": kind,
+                    "exit_code": 0,
+                    "command": "true",
+                    "tree": commit_tree(self.root, sha),
+                },
+                indent=2,
+            ),
+        )
+        return rel
+
+    def both_evidence(self, task_id: str, sha: str) -> list[str]:
+        return [self.evidence(task_id, sha, kind) for kind in ("test", "check")]
+
+    def review(
+        self,
+        task_id: str,
+        sha: str,
+        verdict: str = "approved",
+        round_no: int = 1,
+        reviewer: str = "RevT-1",
+    ) -> str:
+        rel = f".ai-workflow/reviews/{task_id}-r{round_no}.json"
+        self.write(
+            rel,
+            json.dumps(
+                {
+                    "task_id": task_id,
+                    "round": round_no,
+                    "reviewed_sha": sha,
+                    "verdict": verdict,
+                    "findings": [],
+                    "reviewer": reviewer,
+                    "reviewer_role": "reviewer",
+                },
+                indent=2,
+            ),
+        )
+        return rel
+
+    def handoff(
+        self,
+        task_id: str,
+        sha: str | None = None,
+        evidence: list[str] | None = None,
+        message: str = "chore: evidence",
+    ) -> str:
         """Record a handoff for `sha` (default HEAD) in its own commit."""
         sha = sha or self.git("rev-parse", "HEAD")
         payload = {
             "task_id": task_id,
             "commit_sha": sha,
             "tree": commit_tree(self.root, sha),
-            "evidence": [],
-            "author": "DevT-1",
+            "evidence": evidence or [],
+            "author": f"Dev{task_id}",
             "author_role": "developer",
             "recorded_at": "2026-10-22T00:00:00Z",
         }
@@ -117,20 +188,26 @@ class ChangeBaseTest(unittest.TestCase):
         self.repo = Repo()
         self.addCleanup(self.repo.cleanup)
 
-    def report(self, task_id: str = TASK):
-        return gate(Workspace(self.repo.root), task_id)
+    def report(self, task_id: str = TASK, strict: bool = True):
+        return gate(Workspace(self.repo.root), task_id, strict=strict)
 
     def codes(self, report) -> set[str]:
         return {problem.code for problem in report.problems}
 
+    def size(self, task_id: str = TASK) -> int:
+        """The size the gate measures for `task_id`, read from its own rules."""
+        ws = Workspace(self.repo.root)
+        handoff = ws.handoff(task_id)
+        base = change_base(ws.root, handoff.commit_sha, task_boundaries(ws, task_id))
+        return diff_size(ws.root, base, handoff.commit_sha)
+
+    # --- the defect itself -------------------------------------------------
+
     def test_a_task_split_over_four_commits_is_measured_as_one_change(self) -> None:
-        # The defect T-002 fixes: 1200 lines as four 300-line commits.
-        #
-        # Under the 0.3.0 rule the base was the parent of the last commit that
+        # Regression: under 0.3.0 the base was the parent of the last commit that
         # touched code, so this repository reported "300 lines, no review under
         # 400" and gated green with no reviewer — the commit layout decided the
-        # review tier. The boundary rule measures the whole task, so the same
-        # repository must report 1200 and refuse.
+        # review tier. The boundary rule measures the whole task.
         self.repo.install(review_max=400)
         for index in range(4):
             self.repo.write(f"src/part{index}.py", lines(300, f"PART{index}"))
@@ -142,8 +219,9 @@ class ChangeBaseTest(unittest.TestCase):
         self.assertIn("review-missing", self.codes(report))
 
     def test_installer_output_is_not_counted_as_authored_work(self) -> None:
-        # A commit that carried only installer output is outside the range: the
-        # ~1500 lines of vendored tooling are not what the task's author wrote.
+        # Guard: 0.3.0 also skipped the install (through its state-only walk), so
+        # this pins the property rather than proving the fix. The ~1500 lines of
+        # vendored tooling are not what the task's author wrote.
         self.repo.write("README.md", "# project\n")
         self.repo.commit("initial")
         self.repo.install()
@@ -156,11 +234,9 @@ class ChangeBaseTest(unittest.TestCase):
         self.assertNotIn("review-missing", self.codes(report))
 
     def test_authored_work_mixed_into_the_install_commit_is_counted(self) -> None:
-        # The install must never hide work that rode along with it: the anchor
-        # falls back to the install's parent, so its 400 authored lines count.
-        #
-        # Under the 0.3.0 rule this reported the last commit only (5 lines), so
-        # the mixed-in work was invisible and no reviewer was demanded.
+        # Regression: under 0.3.0 this reported the last commit only (5 lines), so
+        # the 400 lines that rode along with the install were invisible and no
+        # reviewer was demanded.
         self.repo.write("README.md", "# project\n")
         self.repo.commit("initial")
         self.repo.install(extra={"big.py": lines(400, "BIG")})
@@ -174,10 +250,10 @@ class ChangeBaseTest(unittest.TestCase):
         self.assertIn("review-missing", self.codes(report))
 
     def test_an_install_as_the_root_commit_is_still_excluded(self) -> None:
-        # The install is frequently the repository's first commit, so the anchor
-        # must be classified without a parent to diff against. Guards the
-        # `rev^`-based shortcut: it fails on a root commit, so the install would
-        # not be recognised and the whole repository would be measured.
+        # Guard: holds under 0.3.0 too, through its state-only walk. The install
+        # is frequently the repository's first commit, so the anchor must be
+        # classified without a parent to diff against — a `rev^`-based shortcut
+        # fails there and the whole repository would be measured.
         self.repo.install()
         self.repo.write("src/fix.py", lines(7))
         self.repo.commit("seven-line fix")
@@ -188,17 +264,17 @@ class ChangeBaseTest(unittest.TestCase):
         self.assertNotIn("review-missing", self.codes(report))
 
     def test_a_task_range_ends_at_the_previous_task_handoff(self) -> None:
-        # 500 lines delivered after the previous task settled must read as 500 —
-        # not as the whole history, and not as the last of the task's commits.
-        #
-        # Under the 0.3.0 rule this read 250: the final commit alone, because the
-        # base was that commit's parent.
+        # Regression: under 0.3.0 this read 250 — the final commit alone, because
+        # the base was that commit's parent. The previous task's settled handoff
+        # is the boundary, so this task pays for 500 lines and not for 3000.
         self.repo.install()
         self.repo.write("src/prior.py", lines(3000, "PRIOR"))
-        self.repo.commit("prior task work")
-        boundary = self.repo.handoff("T-0")
+        prior = self.repo.commit("prior task work")
+        prior_evidence = self.repo.both_evidence("T-0", prior)
+        self.repo.review("T-0", prior)
+        boundary = self.repo.handoff("T-0", sha=prior, evidence=prior_evidence)
 
-        self.repo.write_tasks(["T-0", TASK])
+        self.repo.write_tasks(["T-0", TASK], deps={TASK: ["T-0"]})
         self.repo.commit("chore: plan the next task")
         for half in range(2):
             self.repo.write(f"src/this{half}.py", lines(250, f"THIS{half}"))
@@ -211,11 +287,10 @@ class ChangeBaseTest(unittest.TestCase):
         self.assertEqual("500 lines, review required over 400", sized.facts["change_size"])
 
     def test_the_handoff_commit_does_not_become_the_whole_range(self) -> None:
-        # The usual order is code, then evidence and handoff in a commit of their
-        # own. That commit changed nothing but `.ai-workflow/`, so measuring from
-        # it would report zero lines. Holds under 0.3.0 too, through its
-        # state-only walk; it guards that walk's removal, since the new base is a
-        # boundary and a boundary must never be the task's own handoff.
+        # Guard: holds under 0.3.0 too, through its state-only walk; it guards
+        # that walk's removal. The usual order is code, then evidence and handoff
+        # in a commit of their own — that commit changed nothing but
+        # `.ai-workflow/`, so measuring from it would report zero lines.
         self.repo.install(review_max=5)
         self.repo.write("src/app.py", lines(20))
         code = self.repo.commit("twenty-line change")
@@ -226,9 +301,10 @@ class ChangeBaseTest(unittest.TestCase):
         self.assertIn("review required", report.facts["change_size"])
 
     def test_without_a_boundary_the_range_starts_at_the_empty_tree(self) -> None:
-        # The honest fallback: a commit with no boundary behind it measures from
-        # the start of history rather than from nothing. Undercounting is the
-        # unrecoverable direction, so the empty tree is the safe answer.
+        # New rule: 0.3.0's `change_base` has no boundaries argument, so there is
+        # no call to compare against. The honest fallback measures from the start
+        # of history rather than from nothing: undercounting is the unrecoverable
+        # direction, so the empty tree is the safe answer.
         self.repo.write("early.py", lines(3, "EARLY"))
         early = self.repo.commit("work predating the workflow")
         self.repo.install()
@@ -237,6 +313,162 @@ class ChangeBaseTest(unittest.TestCase):
         self.assertIsNone(install_anchor(ws.root, early))
         self.assertEqual(EMPTY_TREE, change_base(ws.root, early, []))
         self.assertGreater(diff_size(ws.root, change_base(ws.root, early, []), early), 0)
+
+    # --- REV-001 / REV-002: a boundary must be earned ----------------------
+
+    def test_a_forged_sibling_handoff_does_not_shrink_the_range(self) -> None:
+        # Regression: REV-001's reproduction. 0.3.0 measured 300; the round-1
+        # boundary rule measured 600, because any other listed task's handoff
+        # counted. Only declared dependencies count now, so a sibling handoff
+        # naming this task's interior commit is ignored and the whole 1200 is
+        # measured. (The forged task itself is refused when it is gated.)
+        self.repo.install(review_max=400)
+        shas = []
+        for index in range(4):
+            self.repo.write(f"src/part{index}.py", lines(300, f"PART{index}"))
+            shas.append(self.repo.commit(f"part {index}"))
+        # A forged sibling: a real commit, a real tree, no evidence, not a dep.
+        self.repo.write_tasks([TASK, "T-9"])
+        self.repo.handoff("T-9", sha=shas[1])
+        self.repo.handoff(TASK, sha=shas[-1])
+
+        ws = Workspace(self.repo.root)
+        self.assertEqual([], task_boundaries(ws, TASK))
+        report = gate(ws, TASK)
+        self.assertEqual("1200 lines, review required over 400", report.facts["change_size"])
+        self.assertIn("review-missing", self.codes(report))
+
+    def test_a_parallel_task_does_not_cut_the_range_short(self) -> None:
+        # Regression: REV-002's reproduction, and the honest version of the same
+        # defect. T-0 is not a dependency of T-1, so its handoff landing in the
+        # middle of T-1's work must not bound T-1's range. 0.3.0 read 300; the
+        # round-1 rule read 300, 600 or 900 depending on the interleaving. The
+        # safe direction is an overcount, never a silent 300.
+        self.repo.install(review_max=400)
+        self.repo.write_tasks([TASK, "T-0"])
+        for index in range(4):
+            self.repo.write(f"src/part{index}.py", lines(300, f"PART{index}"))
+            sha = self.repo.commit(f"part {index}")
+            if index == 1:
+                # A settled parallel task, landing mid-range.
+                evidence = self.repo.both_evidence("T-0", sha)
+                self.repo.review("T-0", sha)
+                self.repo.handoff("T-0", sha=sha, evidence=evidence)
+        self.repo.handoff(TASK, sha=sha)
+
+        ws = Workspace(self.repo.root)
+        self.assertEqual([], task_boundaries(ws, TASK))
+        report = gate(ws, TASK)
+        size = int(report.facts["change_size"].split()[0])
+        self.assertGreaterEqual(size, 1200, report.facts["change_size"])
+        self.assertIn("review-missing", self.codes(report))
+
+    def test_a_dependency_that_cannot_settle_is_refused(self) -> None:
+        # Regression: REV-001's forger now declares the dependency it forged, so
+        # the boundary would apply. It must not: the dep carries no evidence, so
+        # it has not earned the right to bound anything, and the gate names it
+        # instead of quietly measuring the tail.
+        self.repo.install(review_max=400)
+        shas = []
+        for index in range(4):
+            self.repo.write(f"src/part{index}.py", lines(300, f"PART{index}"))
+            shas.append(self.repo.commit(f"part {index}"))
+        self.repo.write_tasks([TASK, "T-9"], deps={TASK: ["T-9"]})
+        self.repo.handoff("T-9", sha=shas[1])
+        self.repo.handoff(TASK, sha=shas[-1])
+
+        ws = Workspace(self.repo.root)
+        self.assertEqual([], task_boundaries(ws, TASK))
+        report = gate(ws, TASK)
+        problems = {problem.code: problem.detail for problem in report.problems}
+        self.assertIn("boundary-unsettled", problems)
+        self.assertIn("T-9", problems["boundary-unsettled"])
+        # The printed state must not claim more than the problems do.
+        self.assertEqual("revise", report.facts["state"])
+        # The refused boundary is also not used, so the size is the whole task.
+        self.assertEqual("1200 lines, review required over 400", report.facts["change_size"])
+
+    def test_a_forged_dependency_that_settles_still_costs_its_own_review(self) -> None:
+        # Regression: under 0.3.0 this task read 300 (its last commit alone), so
+        # the claimed work of the "forged" dependency was invisible. The property
+        # D-008 protects is that shrinking a task requires the work to be claimed
+        # by another task that passes its own gate at its own size: here the
+        # dependency is fully settled — evidence at its own tree plus an approved
+        # review, because its 600 lines are over the limit — so the boundary is
+        # accepted and the pair still totals 1200.
+        self.repo.install(review_max=400)
+        shas = []
+        for index in range(4):
+            self.repo.write(f"src/part{index}.py", lines(300, f"PART{index}"))
+            shas.append(self.repo.commit(f"part {index}"))
+        boundary = shas[1]
+        self.repo.write_tasks([TASK, "T-9"], deps={TASK: ["T-9"]})
+        evidence = self.repo.both_evidence("T-9", boundary)
+        self.repo.review("T-9", boundary)
+        self.repo.handoff("T-9", sha=boundary, evidence=evidence)
+        self.repo.handoff(TASK, sha=shas[-1])
+
+        ws = Workspace(self.repo.root)
+        self.assertEqual([boundary], task_boundaries(ws, TASK))
+        self.assertNotIn("boundary-unsettled", self.codes(gate(ws, TASK)))
+        self.assertEqual(600, self.size(TASK))
+        # The dep's own range starts at the install, so the pair covers all 1200.
+        self.assertEqual(600, self.size("T-9"))
+        self.assertEqual(1200, self.size(TASK) + self.size("T-9"))
+
+    # --- chains keep their exact sizes -------------------------------------
+
+    def test_a_dependency_chain_measures_each_task_exactly(self) -> None:
+        # Guard: the safe direction must not become a tax. A sequential chain
+        # partitions the history, so each task pays for its own work and no more.
+        self.repo.install(review_max=400)
+        self.repo.write_tasks(
+            ["T-A", "T-B", "T-C"], deps={"T-B": ["T-A"], "T-C": ["T-B"]}
+        )
+        self.repo.commit("chore: plan three tasks")
+
+        sizes = {"T-A": 300, "T-B": 200, "T-C": 100}
+        previous = None
+        for task_id, count in sizes.items():
+            self.repo.write(f"src/{task_id}.py", lines(count, task_id.replace("-", "")))
+            sha = self.repo.commit(f"{task_id} work")
+            evidence = self.repo.both_evidence(task_id, sha)
+            self.repo.handoff(task_id, sha=sha, evidence=evidence)
+            previous = sha
+        self.assertIsNotNone(previous)
+
+        for task_id, expected in sizes.items():
+            self.assertEqual(expected, self.size(task_id), task_id)
+            report = gate(Workspace(self.repo.root), task_id, strict=False)
+            self.assertTrue(report.ok, f"{task_id}: {[str(p) for p in report.problems]}")
+            self.assertFalse(needs_review(Workspace(self.repo.root), Workspace(self.repo.root).handoff(task_id)))
+
+    # --- INSTALL_PATHS cannot drift silently (REV-004) ---------------------
+
+    def test_the_real_installer_output_is_classified_as_installer_output(self) -> None:
+        # Guard: pins INSTALL_PATHS to what scripts/install.sh actually writes. If
+        # the installer grows a path the list does not know, the install commit
+        # stops being recognised and vendored tooling starts counting as authored
+        # work — the failure criterion 8 promises will not happen.
+        env = {**os.environ, "GIT_AUTHOR_NAME": "gate", "GIT_AUTHOR_EMAIL": "gate@example.test"}
+        env.update({"GIT_COMMITTER_NAME": "gate", "GIT_COMMITTER_EMAIL": "gate@example.test"})
+        self.repo.write("README.md", "# project\n")
+        self.repo.commit("initial")
+        proc = subprocess.run(
+            ["sh", str(SKILL / "scripts" / "install.sh"), str(self.repo.root)],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        install = self.repo.commit("chore: install the workflow")
+
+        self.assertTrue(
+            carries_only_installer_output(self.repo.root, install),
+            "install.sh wrote a path INSTALL_PATHS does not list",
+        )
+        self.assertEqual(install, install_anchor(self.repo.root, install))
 
 
 if __name__ == "__main__":
