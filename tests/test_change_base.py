@@ -45,6 +45,7 @@ from wfcheck.gitinfo import (  # noqa: E402
 )
 from wfcheck.model import SchemaError  # noqa: E402
 from wfcheck.rules import (  # noqa: E402
+    Memo,
     Workspace,
     gate,
     needs_review,
@@ -908,6 +909,31 @@ class ChangeBaseTest(unittest.TestCase):
         rows = {row["task_id"]: row["state"] for row in _status_rows(ws)}
         self.assertEqual("revise", rows[TASK])
         self.assertEqual("revise", rows["T-2"])
+
+    def test_a_shared_memo_does_not_replay_a_state_across_declared_maps(self) -> None:
+        # Regression: REV-019. The claim key carried the declared mapping but the
+        # state key did not, so one `Memo` shared by callers with different
+        # mappings returned the first caller's state: a gate that refused
+        # `evidence-command` printed `state merged` beside its own problem, and a
+        # fresh memo said `revise`. Same sticky-mapping shape as REV-010.
+        self.repo.install(review_max=400)
+        self.repo.write("src/fix.py", lines(5))
+        sha = self.repo.commit("five-line fix")
+        evidence = self.repo.both_evidence(TASK, sha)
+        self.repo.handoff(TASK, sha=sha, evidence=evidence)
+
+        ws = Workspace(self.repo.root)
+        memo = Memo()
+        honest = {"test": "true", "check": "true"}
+        forged = {"test": "false", "check": "false"}
+        self.assertEqual("merged", task_state(ws, TASK, None, honest, memo))
+
+        report = gate(ws, TASK, declared=forged, memo=memo)
+        self.assertIn("evidence-command", self.codes(report))
+        self.assertEqual("revise", report.facts["state"])
+        # The same claim judged with a fresh memo must agree with the shared one:
+        # the mapping is part of the question, not of the invocation's luck.
+        self.assertEqual("revise", task_state(ws, TASK, None, forged))
 
     # --- `review` means the work is in this branch (REV-015) ---------------
 

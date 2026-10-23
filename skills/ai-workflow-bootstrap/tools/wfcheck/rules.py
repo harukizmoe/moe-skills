@@ -47,7 +47,10 @@ DeclaredKey = tuple[tuple[str, str], ...] | None
 # the commit and tree. Coarse on purpose — see `Memo`.
 ClaimKey = tuple[str, str, str]
 _ClaimCacheKey = tuple[ClaimKey, DeclaredKey]
-_StateCacheKey = tuple[str, str, str]
+# A state is derived from a claim *and* from the commands that claim was judged
+# against, so the mapping is part of the key here as well: one `Memo` shared by
+# callers with different mappings must not replay the first caller's verdict.
+_StateCacheKey = tuple[ClaimKey, DeclaredKey]
 
 
 @dataclass
@@ -700,13 +703,16 @@ def task_state(
     memo = memo if memo is not None else Memo()
     handoff = ws.handoff_or_none(task_id)
     # `todo` has no claim to identify, so its key is the empty one; a readable
-    # handoff is identified by the commit and tree it names. Coarse on purpose:
-    # within one invocation these files do not change, and between invocations
-    # the memo does not exist.
+    # handoff is identified by the commit and tree it names, plus the commands it
+    # is judged against. Coarse on purpose: within one invocation these files do
+    # not change, and between invocations the memo does not exist.
     key: _StateCacheKey = (
-        task_id,
-        "" if handoff is None else handoff.commit_sha,
-        "" if handoff is None else handoff.tree,
+        (
+            task_id,
+            "" if handoff is None else handoff.commit_sha,
+            "" if handoff is None else handoff.tree,
+        ),
+        _declared_key(declared),
     )
     cached = memo.states.get(key)
     if cached is not None:
