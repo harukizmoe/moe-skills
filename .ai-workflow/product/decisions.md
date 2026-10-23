@@ -131,3 +131,50 @@ holds.
   unrelated tasks, and a forged task can reach `merged`); measuring from the
   install for every task (punishes every task after the first with the whole
   history, so nobody would leave it on).
+
+## D-008 Boundaries come only from a settled dependency; D-007 is withdrawn
+
+- Date: 2026-10-22
+- Status: supersedes D-007. D-006's rule (a derived boundary rather than the
+  handoff's parent) still stands; only *which* commits may be boundaries changes.
+- Decision: `task_boundaries` returns the handoff commits of the task's declared
+  `depends_on` entries and nothing else. A dependency may serve as a boundary
+  only if it is settled — it has a handoff, every required evidence kind ran
+  green against that handoff's tree, and if its own change needs review, that
+  review is approved at its handoff commit. Otherwise the dependent task is
+  refused as `boundary-unsettled`. A task with no dependencies measures from the
+  install anchor.
+- Why D-007 was wrong: "no commit may be exempt from measurement" sounds like the
+  right invariant but has no teeth. Every range runs from a boundary to a
+  handoff, and those ranges tile the history, so the union covers everything —
+  measured: `uncovered: {}` on both review reproductions. Coverage that always
+  passes is not a check.
+- Why this does close the two findings, measured on throwaway repositories:
+
+  | case | D-006 | D-008 |
+  | --- | --- | --- |
+  | forged sibling handoff naming an interior commit | 600 | 1200 |
+  | honest parallel task, not a declared dependency | 0 | 1201 |
+  | chain T-1→T-2→T-3 of 300/200/100 | — | 300/200/100 exact |
+  | forged dependency with no evidence | 600 | refused |
+
+- Why a forgery is now expensive rather than free: to shrink a task, the work must
+  be claimed by a declared dependency, and that dependency must then be settled —
+  evidence against its own tree, a handoff, and, because the stolen change is
+  large, an approved review by an agent that is not its author. One hand-written
+  JSON no longer buys 900 hidden lines; it buys a review round that examines
+  them.
+- Parallel work now overcounts (each task measures from the install unless it
+  declares a dependency). That is D-006's accepted direction: a review that was
+  not needed, never code nobody read.
+- Residual limit, unchanged and stated: the coordinator owns `tasks.json`, so it
+  can declare a dependency chain that partitions work into small pieces. Each
+  piece must still pass its own gate at its own size, and no local check can
+  prove who wrote a file. The gate makes the cheap trick expensive and the claim
+  attributable; it is not a security boundary against the operator.
+- Alternatives rejected: trust every handoff as a boundary (REV-001: a sibling
+  JSON the same agent writes); validate that a boundary is "the tip of that
+  task's work" (a forged handoff satisfies it); require every dependency to be
+  `merged` by recursive gate (recursion, and `merged` is itself derived — the
+  shallow settled check is the same guarantee without the cycle); coverage union
+  (D-007, no teeth).
