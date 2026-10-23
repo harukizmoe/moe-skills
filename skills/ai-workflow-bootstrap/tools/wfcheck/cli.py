@@ -394,11 +394,18 @@ def cmd_review(args: argparse.Namespace) -> int:
 def cmd_ready(args: argparse.Namespace) -> int:
     ws = Workspace(_root(args))
     tasks = ws.tasks()
+    # Read the project's commands once and pass them down: the answer must be
+    # the same for every task, and probing the file per task is a subprocess per
+    # task for no extra information.
+    declared = declared_commands(ws.root, REQUIRED_EVIDENCE)
     ready = [
         task_id
         for task_id, item in tasks.items()
-        if task_state(ws, task_id, tasks) == "todo"
-        and all(task_state(ws, dep, tasks) == "merged" for dep in item.get("depends_on", []))
+        if task_state(ws, task_id, tasks, declared) == "todo"
+        and all(
+            task_state(ws, dep, tasks, declared) == "merged"
+            for dep in item.get("depends_on", [])
+        )
     ]
     print("\n".join(ready) if ready else "(nothing ready)")
     return 0
@@ -417,17 +424,21 @@ def _review_label(row: dict) -> str:
 def _status_rows(ws: Workspace) -> list[dict]:
     """One row per task: state, latest review, and the gate's verdict.
 
-    `gate` is what re-runs evidence; this only reads recorded artifacts.
+    `gate` is what re-runs evidence; this only reads recorded artifacts. The
+    declared commands are read once and threaded through every task, so `status`
+    is linear in the number of tasks: each task's state is derived once (memoized
+    in `Workspace.state_cache`) and each gate reuses those answers.
     """
     rows: list[dict] = []
     tasks = ws.tasks()
+    declared = declared_commands(ws.root, REQUIRED_EVIDENCE)
     for task_id in tasks:
         rows.append(
             {
                 "task_id": task_id,
-                "state": task_state(ws, task_id, tasks),
+                "state": task_state(ws, task_id, tasks, declared),
                 "review": _latest_review(ws, task_id),
-                "gate_ok": gate(ws, task_id, strict=False).ok,
+                "gate_ok": gate(ws, task_id, strict=False, declared=declared).ok,
             }
         )
     return rows

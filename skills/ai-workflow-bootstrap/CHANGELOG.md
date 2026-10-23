@@ -43,6 +43,19 @@ Format: Keep a Changelog; versioning: SemVer. Versions are tagged
 - A task whose handoff cannot be read no longer breaks another task's
   measurement: it is skipped as a boundary, and a declared dependency in that
   state refuses the dependent task with `boundary-unsettled` instead.
+- **`review` is reachable again, and means what the docs say.** An over-limit
+  claim with no review written yet reported `revise`, so a coordinator reading
+  `status` re-dispatched a developer instead of a reviewer. The absent review is
+  now carried separately from the claim's problems: a claim nobody has reviewed
+  is not a contradicted claim. `gate` still refuses it with `review-missing` (and
+  a dependency still cannot settle on it), while the state reads `review` when
+  the work is sitting at HEAD and `revise` when unapproved work is already behind
+  it or a review asked for changes. Nothing is stored; the distinction is derived
+  from whether a review is the only outstanding requirement.
+- `merged` is stated precisely: the claim agrees with git and its commit is HEAD
+  or an ancestor of it. It is not a statement about the working tree — an
+  unrelated uncommitted edit still fails `gate` with `worktree-dirty`, and that
+  is recorded as deliberate rather than as a contradiction between the two.
 - Behavior change to expect on upgrade: previously-settled tasks may now read
   larger, a change that was measured as small because of its commit layout will
   ask for a reviewer, and a task whose declared dependency is not yet settled is

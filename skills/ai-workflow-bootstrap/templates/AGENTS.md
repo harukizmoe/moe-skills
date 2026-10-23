@@ -60,7 +60,9 @@ which the gate refuses as `review-self`.
 5. Passing tests does not mean the requirement is met; acceptance comes from the
    product spec, not from what the system returned.
 6. A task's state is derived from its artifacts (`todo` / `review` / `revise` /
-   `merged`). There is no status field to write, so do not look for one.
+   `merged`). There is no status field to write, so do not look for one. `review`
+   means the work is waiting for a reviewer; `revise` means the claim is
+   contradicted — including a review that asked for changes.
 7. A review is required only over `WF_REVIEW_MAX` changed lines. Size comes from
    git, so it cannot be declared or raised with a flag; under the limit, re-running
    the evidence is the whole check. Do not add a review step "to be safe".
