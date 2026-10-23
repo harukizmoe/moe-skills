@@ -56,6 +56,19 @@ Format: Keep a Changelog; versioning: SemVer. Versions are tagged
   or an ancestor of it. It is not a statement about the working tree — an
   unrelated uncommitted edit still fails `gate` with `worktree-dirty`, and that
   is recorded as deliberate rather than as a contradiction between the two.
+- **A derived answer is memoized only while the artifacts it read are unchanged.**
+  The per-run memos that keep `status` linear are keyed by the *content* of the
+  handoff, of the evidence records it names, and of the task's reviews (plus HEAD
+  and the declared commands), not by the task id or the commit. Rewriting a
+  handoff's `author`, flipping an evidence `exit_code`, adding a review round, or
+  moving HEAD therefore re-derives the state on the same `Workspace`; a keyed-by-
+  commit memo used to keep reporting `merged` beside a gate that refused
+  `review-self`.
+- `review` requires the commit to be in the branch. The "at HEAD" test accepts
+  trailing state-only commits (that is how `finish` records a handoff), but it
+  also demands ancestry: on a side branch the state-only test was vacuously true,
+  so unmerged work read as "dispatch a reviewer" while `gate` refused
+  `commit-not-merged`. It now reads `revise` and the gate names the reason.
 - Behavior change to expect on upgrade: previously-settled tasks may now read
   larger, a change that was measured as small because of its commit layout will
   ask for a reviewer, and a task whose declared dependency is not yet settled is

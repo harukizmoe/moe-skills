@@ -161,15 +161,15 @@ PYTHONPATH=.ai-workflow/gate python3 -m wfcheck --root . status   # every task, 
 PYTHONPATH=.ai-workflow/gate python3 -m wfcheck --root . ready    # what a developer can start
 ```
 
-States are derived from artifacts: `todo` (no handoff), `review` (handoff at HEAD
-once bookkeeping commits are discounted, over the limit, and no review written
-yet — dispatch a reviewer), `revise` (the claim is contradicted: changes
-requested, a stale or self-written review, bad evidence, an open or unsettled
-dependency, or unapproved work already behind HEAD), `merged` (the claim agrees
-with git and its commit is HEAD or an ancestor of it). `merged` is about the
-claim, not the working tree: a dirty tree still fails `gate` with
-`worktree-dirty`, because those edits are somebody's current work rather than
-the settled task's.
+States are derived from artifacts: `todo` (no handoff), `review` (handoff in this
+branch at its tip once bookkeeping commits are discounted, over the limit, and no
+review written yet — dispatch a reviewer), `revise` (the claim is contradicted:
+changes requested, a stale or self-written review, bad evidence, a commit that is
+not in this branch, an open or unsettled dependency, or unapproved work already
+behind HEAD), `merged` (the claim agrees with git and its commit is HEAD or an
+ancestor of it). `merged` is about the claim, not the working tree: a dirty tree
+still fails `gate` with `worktree-dirty`, because those edits are somebody's
+current work rather than the settled task's.
 
 Do not ask an agent "is it done?". Read `status`. Do not ask "did tests pass?".
 The gate re-runs them.

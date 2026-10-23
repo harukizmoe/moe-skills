@@ -661,11 +661,13 @@ class ChangeBaseTest(unittest.TestCase):
         self.assertEqual("review", task_state(ws, TASK))
 
     def test_a_changes_requested_review_on_the_same_shape_is_revise(self) -> None:
-        # Regression: REV-009's other half. Same commit, same size, same HEAD —
-        # only the verdict differs, and that difference must move the state from
-        # "waiting for a reviewer" to "needs another pass". A fix that mapped
-        # every over-limit claim to `review`, or every refused claim to `revise`,
-        # would fail one of these two tests.
+        # Guard: this shape already reads `revise` under 0.3.0, so it is not
+        # evidence of a fix — it pins the *other* mapping, the one a careless fix
+        # for REV-009 would lose. Same commit, same size, same HEAD as the test
+        # above; only the verdict differs, and that difference must move the state
+        # from "waiting for a reviewer" to "needs another pass". A change that
+        # mapped every over-limit claim to `review` would pass the previous test
+        # and fail this one.
         self.repo.install(review_max=400)
         self.repo.write("src/big.py", lines(1200, "BIG"))
         sha = self.repo.commit("1200-line change")
@@ -683,11 +685,14 @@ class ChangeBaseTest(unittest.TestCase):
     # --- the working tree is not part of a settled task's state (REV-012) --
 
     def test_a_dirty_worktree_fails_the_gate_but_not_the_state(self) -> None:
-        # Decision recorded in `task_state`'s docstring: `merged` says the claim
-        # agrees with git, not that the tree is clean. Dirt belongs to whoever is
-        # working now, so a merged task with an unrelated uncommitted edit reads
-        # `merged` and the gate refuses `worktree-dirty` at the same time. The
-        # docstring used to claim the gate "has nothing to say against it".
+        # New rule: 0.3.0's `task_state` had no `merged` branch that could be
+        # distinguished from the gate's verdict this way, so there is no call to
+        # compare against. Pins the decision recorded in `task_state`'s
+        # docstring: `merged` says the claim agrees with git, not that the tree is
+        # clean. Dirt belongs to whoever is working now, so a merged task with an
+        # unrelated uncommitted edit reads `merged` and the gate refuses
+        # `worktree-dirty` at the same time. The docstring used to claim the gate
+        # "has nothing to say against it".
         self.repo.install()
         self.repo.write("src/fix.py", lines(5))
         sha = self.repo.commit("five-line fix")
@@ -725,10 +730,12 @@ class ChangeBaseTest(unittest.TestCase):
     # --- no state survives a call, and none is keyed by task id alone ------
 
     def test_declared_commands_do_not_leak_between_gate_calls(self) -> None:
-        # Regression: REV-010. `gate` used to store the mapping on the Workspace,
-        # so a call that passed a wrong mapping made every later call on that
-        # workspace skip `evidence-command` — the comparison silently depended on
-        # gate order. The mapping is a parameter now.
+        # New rule: 0.3.0 takes no `declared` argument at all, so there is no
+        # 0.3.0 call to compare against — the regression this pins was introduced
+        # inside this branch (`c067c8f` stored the mapping on the Workspace) and
+        # the property it protects is that a caller cannot make the next call
+        # skip the comparison: whoever supplies the commands decides what
+        # "verified" means, so a mapping must not outlive the call that passed it.
         self.repo.install(review_max=400)
         self.repo.write_tasks([TASK, "T-2"])
         self.repo.commit("chore: plan two tasks")
@@ -779,6 +786,110 @@ class ChangeBaseTest(unittest.TestCase):
         )
         self.assertEqual("revise", task_state(ws, TASK))
 
+    # --- a memo answer never outlives the artifacts it read (REV-014) ------
+
+    def _merged_over_limit_claim(self) -> str:
+        """A merged, over-limit task: 1200 lines, green evidence, approved review."""
+        self.repo.install(review_max=400)
+        self.repo.write("src/big.py", lines(1200, "BIG"))
+        sha = self.repo.commit("1200-line change")
+        evidence = self.repo.both_evidence(TASK, sha)
+        self.repo.review(TASK, sha, reviewer="RevT-1")
+        self.repo.handoff(TASK, sha=sha, evidence=evidence)
+        return sha
+
+    def test_a_reused_workspace_rejudges_rewritten_artifacts(self) -> None:
+        # Regression: REV-014. The memos were keyed by (task, commit, tree,
+        # declared), so on one `Workspace` an answer survived a rewrite of
+        # anything else `check_claim` reads: the handoff's author, an evidence
+        # record's exit code, a review file appearing. `status` then printed
+        # `merged` beside a gate that refused `review-self`.
+        sha = self._merged_over_limit_claim()
+        handoff_path = self.repo.root / ".ai-workflow" / "handoffs" / f"{TASK}.json"
+        original = json.loads(handoff_path.read_text())
+
+        ws = Workspace(self.repo.root)
+        self.assertEqual("merged", task_state(ws, TASK))
+
+        # Same commit, same tree, only the author changes: the reviewer that
+        # approved it now claims to have written it.
+        forged = dict(original, author="RevT-1")
+        handoff_path.write_text(json.dumps(forged, indent=2))
+        self.assertEqual("revise", task_state(ws, TASK))
+        self.assertIn("review-self", {p.code for p in gate(ws, TASK).problems})
+
+        # Restoring the record restores the answer: the memo is keyed by content,
+        # not by "first answer wins".
+        handoff_path.write_text(json.dumps(original, indent=2))
+        self.assertEqual("merged", task_state(ws, TASK))
+
+        # An evidence record that now records a failure.
+        rel = self.repo.root / ".ai-workflow" / "evidence" / f"{TASK}-test.json"
+        passing = json.loads(rel.read_text())
+        rel.write_text(json.dumps(dict(passing, exit_code=1), indent=2))
+        self.assertEqual("revise", task_state(ws, TASK))
+        rel.write_text(json.dumps(passing, indent=2))
+        self.assertEqual("merged", task_state(ws, TASK))
+
+        # A review file appears (a second round asking for changes).
+        self.repo.review(TASK, sha, verdict="changes_requested", round_no=2)
+        self.assertEqual("revise", task_state(ws, TASK))
+
+    def test_a_reused_workspace_rejudges_when_head_moves(self) -> None:
+        # Regression: REV-014's HEAD case. `review` and `merged` are statements
+        # about where the commit sits, but HEAD was not part of the state key, so
+        # an unreviewed over-limit task kept reading `review` after its work had
+        # been overtaken — "dispatch a reviewer" about a commit no longer at the
+        # tip. A fresh Workspace would have said `revise`.
+        self.repo.install(review_max=400)
+        self.repo.write("src/big.py", lines(1200, "BIG"))
+        sha = self.repo.commit("1200-line change")
+        evidence = self.repo.both_evidence(TASK, sha)
+        self.repo.handoff(TASK, sha=sha, evidence=evidence)
+
+        ws = Workspace(self.repo.root)
+        self.assertEqual("review", task_state(ws, TASK))
+
+        self.repo.write("src/later.py", lines(5, "LATER"))
+        self.repo.commit("unrelated later work")
+        self.assertEqual("revise", task_state(ws, TASK))
+
+    # --- `review` means the work is in this branch (REV-015) ---------------
+
+    def test_a_handoff_on_another_branch_is_revise_not_review(self) -> None:
+        # Regression: REV-015. `only_state_between` is a set difference, so on a
+        # branch that shares no work with the handoff, a state-only commit after
+        # the shared base made it vacuously true. `_at_head` then read the claim
+        # as a queue entry — "dispatch a reviewer" — while `gate` refused
+        # `commit-not-merged` about the same task. `review` requires the commit
+        # to be in the branch.
+        install = self.repo.install(review_max=400)
+        self.repo.write("src/big.py", lines(1200, "BIG"))
+        sha = self.repo.commit("1200-line change")
+        evidence = self.repo.both_evidence(TASK, sha)
+        self.repo.handoff(TASK, sha=sha, evidence=evidence)
+        self.assertEqual("review", task_state(Workspace(self.repo.root), TASK))
+        # The records are stored under `.ai-workflow/`, which the branch switch
+        # below removes; read them while they are still there.
+        records = {rel: (self.repo.root / rel).read_text() for rel in evidence}
+        handoff_record = (
+            self.repo.root / ".ai-workflow/handoffs" / f"{TASK}.json"
+        ).read_text()
+
+        # A side branch from the install: it carries the claim's records but not
+        # the claimed work, and its only commit besides the base is state.
+        self.repo.git("checkout", "-q", "-B", "side", install)
+        for rel, text in records.items():
+            self.repo.write(rel, text)
+        self.repo.write(f".ai-workflow/handoffs/{TASK}.json", handoff_record)
+        self.repo.commit("chore: carry the claim onto a side branch")
+
+        ws = Workspace(self.repo.root)
+        report = gate(ws, TASK)
+        self.assertEqual("revise", task_state(ws, TASK))
+        self.assertEqual("revise", report.facts["state"])
+        self.assertIn("commit-not-merged", self.codes(report))
+
     # --- status stays linear in the task count (REV-010's constraint) ------
 
     def _merged_chain(self, count: int) -> None:
@@ -814,11 +925,13 @@ class ChangeBaseTest(unittest.TestCase):
         return calls
 
     def test_status_asks_the_claim_check_a_linear_number_of_times(self) -> None:
-        # Guard for REV-010's constraint: dropping the claim cache must not make
-        # `status` quadratic. Each task is derived once and gated once, and a
+        # Guard: `status` is linear in both rules, so this is not evidence of a
+        # fix — it pins the cost that widening the memo keys (REV-014) could
+        # quietly destroy. Each task is derived once and gated once, and a
         # dependency's settlement is memoized, so doubling the chain must roughly
-        # double the work — not quadruple it. The old task-id-keyed cache was the
-        # thing that hid this; the states memo now does the work.
+        # double the work, not quadruple it. `status` is what a coordinator reads
+        # on every dispatch, so a quadratic walk would be unusable long before the
+        # task count where it matters.
         small = self._claim_checks_for_status(6)
         # A fresh repository per measurement: two chains in one repo would share
         # task ids and the second install would be measured against the first.
