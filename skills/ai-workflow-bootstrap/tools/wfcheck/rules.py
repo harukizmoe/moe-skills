@@ -11,10 +11,9 @@ afterwards.
 
 from __future__ import annotations
 
-import hashlib
 import subprocess
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .gitinfo import (
@@ -41,23 +40,57 @@ REQUIRED_EVIDENCE = ("test", "check")
 # minutes. Over it, a reviewer must name the commit. The number is a project
 # decision, so `.ai-workflow/config.sh` supplies it; this is the default.
 DEFAULT_REVIEW_THRESHOLD = 400
-# Distinguishes "not asked yet" from "asked, and it can bound" (None) in the
-# per-workspace settled memo.
-_UNSET = object()
-# The identity of the declared command mapping a memoized answer was derived
-# with: None means "read the project's configuration", a mapping is its contents.
-# Part of every memo key because the same task judged against different commands
-# is a different question.
-_DeclaredKey = tuple[tuple[str, str], ...] | None
-# A claim's identity: a digest of the handoff, the evidence records it names, and
-# the task's reviews, plus the declared commands. Anything `check_claim` reads
-# that git does not content-address is in here (see `_claim_key`).
-_ClaimKey = str
-# A state's identity: the claim, whether a handoff exists at all, HEAD, and the
-# declared commands. HEAD is part of it because `review` and `merged` are both
-# statements about where the commit sits. `todo` has no handoff to digest, so
-# presence is its own component rather than inferred from an empty digest.
-_StateKey = tuple[str, str, _ClaimKey, str, _DeclaredKey]
+# The declared commands a claim was judged against. None means "the project's
+# configuration, read here", which is what a single invocation normally uses.
+DeclaredKey = tuple[tuple[str, str], ...] | None
+# What identifies a claim inside one invocation: the task and the handoff naming
+# the commit and tree. Coarse on purpose — see `Memo`.
+ClaimKey = tuple[str, str, str]
+_ClaimCacheKey = tuple[ClaimKey, DeclaredKey]
+_StateCacheKey = tuple[str, str, str]
+
+
+@dataclass
+class Memo:
+    """Answers already computed during *one* command invocation.
+
+    Created at the top of an entry point and passed down; never stored on a
+    `Workspace`. That boundary is the whole contract: within one invocation the
+    artifacts on disk do not change (the entry points either read or write, never
+    both), so a coarse key of (task, commit, tree) is enough. Between
+    invocations nothing survives, so an artifact rewritten by another process —
+    a handoff's author, an evidence record, a review, `tasks.json`, a dependency's
+    claim — is read fresh by the next command instead of replayed from a cache.
+
+    This is deliberately *not* a content-addressed cache. An earlier design keyed
+    these by artifact digests and grew the key each time a review found an input
+    it had missed; a cache whose correctness rests on having enumerated every
+    input is a bug waiting for the next reader. The lifetime boundary is the
+    invariant instead.
+    """
+
+    states: dict[_StateCacheKey, str] = field(default_factory=dict)
+    claims: dict[_ClaimCacheKey, "Claim"] = field(default_factory=dict)
+    settled: dict[_ClaimCacheKey, str | None] = field(default_factory=dict)
+    # HEAD is read once per invocation rather than once per task; None means
+    # "not read yet", so an unborn branch's UNBORN sentinel is still cacheable.
+    head: str | None = None
+
+
+def _claim_cache_key(
+    task_id: str, handoff: Handoff, declared: dict[str, str] | None
+) -> _ClaimCacheKey:
+    return ((task_id, handoff.commit_sha, handoff.tree), _declared_key(declared))
+
+
+def _declared_key(declared: dict[str, str] | None) -> DeclaredKey:
+    """A hashable identity for a per-call command mapping.
+
+    None means "read the project's configuration"; a mapping is identified by its
+    contents. `()` and None stay distinct: an empty mapping is a caller that chose
+    to skip the command comparison, not a caller that asked for the probe.
+    """
+    return None if declared is None else tuple(sorted(declared.items()))
 
 
 @dataclass(frozen=True)
@@ -92,24 +125,17 @@ class Report:
 
 
 class Workspace:
-    """Everything the rules read, resolved from a repository root."""
+    """Everything the rules read, resolved from a repository root.
+
+    It holds no derived answers: any cross-call cache would outlive the artifacts
+    it read, and another process can rewrite those between calls. Per-invocation
+    memoization lives in `Memo`, which callers create and pass down.
+    """
 
     def __init__(self, root: Path) -> None:
         self.root = root
         self.flow = root / ".ai-workflow"
         self.review_threshold = _review_threshold(root)
-        # Whether a dependency is settled, and each task's derived state: both
-        # are the same "asked more than once" case, and both must agree within a
-        # run or `status` and `gate` could disagree about the same task.
-        #
-        # The keys cover everything the answer was derived from: the handoff and
-        # the evidence records it names (by content), the task's review files (by
-        # content), HEAD, and the declared command mapping. Never the task id
-        # alone — a rewritten handoff, a review that just appeared, an evidence
-        # file whose exit code changed, or a HEAD that moved is a different
-        # question and gets a different answer.
-        self.settled_cache: dict[_ClaimKey, str | None] = {}
-        self.state_cache: dict[_StateKey, str] = {}
 
     def handoff_or_none(self, task_id: str) -> Handoff | None:
         """The task's handoff, or None when it is missing or unreadable."""
@@ -301,6 +327,7 @@ def check_claim(
     task_id: str,
     handoff: Handoff,
     declared: dict[str, str] | None = None,
+    memo: Memo | None = None,
 ) -> Claim:
     """Compare a handoff's evidence, tree, and review against git.
 
@@ -310,12 +337,11 @@ def check_claim(
     and it does not ask about HEAD's position (that is `head-advanced`, which is
     about merging, not about whether the claim is honest).
 
-    `declared` is the project's own command for each evidence kind. A per-call
-    argument rather than workspace state: the answer must not depend on which
-    task was gated first, and there is no cache to go stale when a caller passes
-    a mapping it read for a different task. When omitted, the project's
-    configuration is read here, so the comparison is always against what the
-    project declared — never against what a caller asserts.
+    `declared` is the project's own command for each evidence kind, and `memo` is
+    the answers already computed by this invocation (see `Memo`; omitted means
+    "compute fresh"). Both are per-call values rather than workspace state: the
+    answer must not depend on which task was judged first, and nothing may
+    survive the command that asked.
 
     What it returns is everything it learned, including whether a review is owed:
     `review-missing` is not a problem here, because the claim itself is not
@@ -325,6 +351,23 @@ def check_claim(
     """
     if declared is None:
         declared = declared_commands(ws.root)
+    key = _claim_cache_key(task_id, handoff, declared)
+    if memo is not None and key in memo.claims:
+        return memo.claims[key]
+    claim = _judge_claim(ws, task_id, handoff, declared, memo)
+    if memo is not None:
+        memo.claims[key] = claim
+    return claim
+
+
+def _judge_claim(
+    ws: Workspace,
+    task_id: str,
+    handoff: Handoff,
+    declared: dict[str, str],
+    memo: Memo | None,
+) -> Claim:
+    """`check_claim` without the memo: one pass over the task's artifacts."""
     facts: dict[str, str] = {}
     problems: list[Problem] = []
     facts["claimed_sha"] = handoff.commit_sha[:12] or "(empty)"
@@ -368,7 +411,7 @@ def check_claim(
                 )
             )
 
-    size, needed = _claim_size(ws, handoff, declared)
+    size, needed = _claim_size(ws, handoff, declared, memo)
     threshold = ws.review_threshold
     if size is None:
         facts["change_size"] = "unreadable, review required"
@@ -433,21 +476,25 @@ def check_claim(
 
 
 def _claim_size(
-    ws: Workspace, handoff: Handoff, declared: dict[str, str] | None = None
+    ws: Workspace,
+    handoff: Handoff,
+    declared: dict[str, str] | None = None,
+    memo: Memo | None = None,
 ) -> tuple[int | None, bool]:
     """The change size and whether it needs a reviewer; None when unreadable.
 
     Unreadable means "assume review", the same way an unmeasurable range does:
     a size nobody can compute cannot excuse a review.
 
-    `declared` is forwarded to settlement: the boundaries this size depends on
-    must be judged by the same commands the caller is judging the claim with.
+    `declared` and `memo` are forwarded to settlement: the boundaries this size
+    depends on must be judged by the same commands, and the same answers, as the
+    claim they are bounding.
     """
     try:
         base = change_base(
             ws.root,
             handoff.commit_sha,
-            task_boundaries(ws, handoff.task_id, declared),
+            task_boundaries(ws, handoff.task_id, declared, memo),
         )
         size = diff_size(ws.root, base, handoff.commit_sha)
     except GitError:
@@ -455,63 +502,12 @@ def _claim_size(
     return size, size > ws.review_threshold
 
 
-def _digest(entries: Iterable[tuple[str, Path | None]]) -> str:
-    """A stable digest of labeled files' contents, missing files included.
-
-    Deliberately content-based: the point of a memo key here is to notice that an
-    artifact changed, and the artifacts are JSON files an agent can rewrite
-    without touching the commit or the tree. A missing file is hashed as its
-    absence, so deleting a review or an evidence record also changes the key. A
-    `None` path is an entry that cannot be read at all (an absolute evidence path
-    is refused by `Workspace._resolve`); its label still counts, so the answer is
-    keyed by what the handoff names rather than by nothing.
-    """
-    accumulator = hashlib.blake2b(digest_size=16)
-    for label, path in entries:
-        accumulator.update(label.encode("utf-8"))
-        accumulator.update(b"\0")
-        if path is not None:
-            try:
-                accumulator.update(path.read_bytes())
-            except OSError:
-                accumulator.update(b"\0missing")
-        accumulator.update(b"\0")
-    return accumulator.hexdigest()
-
-
-def _claim_key(
-    ws: Workspace, task_id: str, handoff: Handoff, declared: dict[str, str] | None
-) -> _ClaimKey:
-    """The identity of the claim an answer was derived from.
-
-    Everything `check_claim` reads goes in: the handoff itself (so its author,
-    role, commit, tree, and evidence list all count), the evidence records it
-    names, and every review file for the task — by content, because all three are
-    editable JSON. The commit's own tree is content-addressed by git, so a
-    changed commit sha already changes the digest through the handoff.
-
-    The declared command mapping is included because the same records are judged
-    differently against different commands. HEAD is *not* included: no check in
-    `check_claim` reads it (see its docstring), and adding it would make every
-    settlement miss whenever a commit landed.
-
-    Building a key never raises: an evidence path `_resolve` refuses is digested
-    by its label alone, so the state keeps reporting `revise` (as
-    `evidence-invalid`) instead of turning a bad artifact into an exception.
-    """
-    entries: list[tuple[str, Path | None]] = [(str(handoff.path), handoff.path)]
-    for rel in handoff.evidence:
-        try:
-            entries.append((rel, ws._resolve(rel)))
-        except SchemaError:
-            entries.append((rel, None))
-    entries.extend((str(path), path) for path in ws.review_paths(task_id))
-    payload = "\0".join((task_id, _digest(entries), repr(_declared_key(declared))))
-    return hashlib.blake2b(payload.encode("utf-8"), digest_size=16).hexdigest()
-
-
 def _settled(
-    ws: Workspace, task_id: str, handoff: Handoff, declared: dict[str, str] | None = None
+    ws: Workspace,
+    task_id: str,
+    handoff: Handoff,
+    declared: dict[str, str] | None = None,
+    memo: Memo | None = None,
 ) -> str | None:
     """Why `task_id` cannot bound another task's range, or None if it can.
 
@@ -534,15 +530,14 @@ def _settled(
     a refusal) and settlement does need a reviewer's verdict.
 
     Termination: `task_boundaries` only follows `depends_on`, `Workspace.tasks`
-    rejects cycles and self-dependencies, and each answer is memoized by the
-    claim's content (see `_claim_key`), so the walk is a DAG traversal with one
-    visit per (task, claim).
+    rejects cycles and self-dependencies, and each answer is memoized for the
+    duration of the invocation (see `Memo`), so the walk is a DAG traversal with
+    one visit per (task, claim).
     """
-    key = _claim_key(ws, task_id, handoff, declared)
-    cached = ws.settled_cache.get(key, _UNSET)
-    if cached is not _UNSET:
-        return cached  # type: ignore[return-value]
-    claim = check_claim(ws, task_id, handoff, declared)
+    key = _claim_cache_key(task_id, handoff, declared)
+    if memo is not None and key in memo.settled:
+        return memo.settled[key]
+    claim = check_claim(ws, task_id, handoff, declared, memo)
     codes = {p.code for p in claim.problems}
     if claim.missing_review:
         codes.add("review-missing")
@@ -550,12 +545,16 @@ def _settled(
         reason = f"its own gate refuses it ({', '.join(sorted(codes))})"
     else:
         reason = None
-    ws.settled_cache[key] = reason
+    if memo is not None:
+        memo.settled[key] = reason
     return reason
 
 
 def task_boundaries(
-    ws: Workspace, task_id: str, declared: dict[str, str] | None = None
+    ws: Workspace,
+    task_id: str,
+    declared: dict[str, str] | None = None,
+    memo: Memo | None = None,
 ) -> list[str]:
     """The handoff commits a task's range may start from: its *settled* deps.
 
@@ -570,22 +569,25 @@ def task_boundaries(
     instead. A dependency with an unreadable handoff is skipped here and refused
     as `boundary-unsettled`, since there is a claim but it cannot be judged.
 
-    `declared` is forwarded to settlement so a boundary is earned against the
-    commands the caller is judging the range with.
+    `declared` and `memo` are forwarded to settlement so a boundary is earned
+    against the same commands, and from the same answers, as the caller.
     """
     out: list[str] = []
     for dep in ws.tasks().get(task_id, {}).get("depends_on", []):
         handoff = ws.handoff_or_none(dep)
         if handoff is None:
             continue
-        if handoff.commit_sha and _settled(ws, dep, handoff, declared) is None:
+        if handoff.commit_sha and _settled(ws, dep, handoff, declared, memo) is None:
             if handoff.commit_sha not in out:
                 out.append(handoff.commit_sha)
     return out
 
 
 def boundary_problems(
-    ws: Workspace, task_id: str, declared: dict[str, str] | None = None
+    ws: Workspace,
+    task_id: str,
+    declared: dict[str, str] | None = None,
+    memo: Memo | None = None,
 ) -> list[Problem]:
     """`boundary-unsettled` for each dependency that cannot bound the range.
 
@@ -594,9 +596,9 @@ def boundary_problems(
     therefore larger), but the coordinator should learn why the number is what it
     is rather than discover it after the review round.
 
-    `declared` is forwarded to settlement so a dependency is judged against the
-    project commands the caller is gating with, not against a second reading of
-    the configuration that could differ.
+    `declared` and `memo` are forwarded to settlement so a dependency is judged
+    against the project commands the caller is gating with, from this
+    invocation's answers rather than a fresh reading.
     """
     problems: list[Problem] = []
     for dep in ws.tasks().get(task_id, {}).get("depends_on", []):
@@ -614,7 +616,7 @@ def boundary_problems(
                 )
             )
             continue
-        reason = _settled(ws, dep, handoff, declared)
+        reason = _settled(ws, dep, handoff, declared, memo)
         if reason is not None:
             problems.append(
                 Problem(
@@ -625,14 +627,19 @@ def boundary_problems(
     return problems
 
 
-def needs_review(ws: Workspace, handoff: Handoff) -> bool:
+def needs_review(
+    ws: Workspace,
+    handoff: Handoff,
+    declared: dict[str, str] | None = None,
+    memo: Memo | None = None,
+) -> bool:
     """Whether this change is big enough to require a reviewer's verdict.
 
     The range comes from git (see `change_base`), so it works in a repository's
     first task as well as its hundredth, and it does not depend on how a task's
     commits happen to be split.
     """
-    return _claim_size(ws, handoff)[1]
+    return _claim_size(ws, handoff, declared, memo)[1]
 
 
 def task_state(
@@ -640,19 +647,21 @@ def task_state(
     task_id: str,
     tasks: dict[str, dict] | None = None,
     declared: dict[str, str] | None = None,
+    memo: Memo | None = None,
 ) -> str:
     """A task's state, derived from its artifacts instead of stored.
 
     Four states, in the order they occur:
 
     * `todo`     - no handoff, so nobody has claimed the work yet;
-    * `review`   - a handoff big enough to need a reviewer, at HEAD, and no review
-                   written yet: the work is waiting for a reviewer, and the next
-                   step is to dispatch one;
+    * `review`   - a handoff big enough to need a reviewer, in this branch at its
+                   tip, and no review written yet: the work is waiting for a
+                   reviewer, and the next step is to dispatch one;
     * `revise`   - the claim is contradicted or its place in the graph is wrong:
                    an unreadable artifact, bad evidence, a review that asked for
-                   changes or covers another commit, an open or unsettled
-                   dependency, or unapproved work already behind HEAD;
+                   changes or covers another commit, a commit that is not in this
+                   branch, an open or unsettled dependency, or unapproved work
+                   already behind HEAD;
     * `merged`   - the claim agrees with git and its commit is HEAD or an ancestor
                    of it.
 
@@ -670,11 +679,12 @@ def task_state(
     codes here: `review-missing` is not a claim problem at all, so a refusal and
     a queue entry cannot be confused.
 
-    The answers are memoized by what they were derived from — the claim's
-    content, whether a handoff exists at all, HEAD, and the declared commands
-    (see `_claim_key` and `_StateKey`) — so `status` walks each task once and
-    stays linear. Rewriting a handoff, adding a review, editing an evidence
-    record, or moving HEAD changes the key rather than returning a stale answer.
+    Memoization is scoped to one command invocation (`Memo`), because the
+    artifacts this reads are files another process can rewrite. Within one
+    invocation they do not change, so `status` walks each task once and stays
+    linear; between invocations nothing is remembered, so a rewritten handoff, a
+    new review, an edited evidence record, or a changed `tasks.json` is read
+    fresh by the next command instead of replayed from a cache.
 
     Because nothing here is stored, there is nothing to forge: an agent cannot
     "mark a task done", it can only produce a handoff, a review, and a commit
@@ -687,38 +697,23 @@ def task_state(
     tasks = tasks or ws.tasks()
     if task_id not in tasks:
         raise SchemaError(f"no task '{task_id}' in tasks.json")
-    present = ws.path("handoffs", f"{task_id}.json").is_file()
+    memo = memo if memo is not None else Memo()
     handoff = ws.handoff_or_none(task_id)
-    head = "" if handoff is None else head_sha(ws.root)
-    # A missing handoff, an unreadable one, and a readable one are three
-    # different answers; for the readable case the key is the claim's content
-    # plus HEAD, because `review` and `merged` are statements about where the
-    # commit sits as well as about the artifacts.
-    key: _StateKey = (
+    # `todo` has no claim to identify, so its key is the empty one; a readable
+    # handoff is identified by the commit and tree it names. Coarse on purpose:
+    # within one invocation these files do not change, and between invocations
+    # the memo does not exist.
+    key: _StateCacheKey = (
         task_id,
-        "present" if present else "",
-        "" if handoff is None else _claim_key(ws, task_id, handoff, declared),
-        head,
-        _declared_key(declared),
+        "" if handoff is None else handoff.commit_sha,
+        "" if handoff is None else handoff.tree,
     )
-    cached = ws.state_cache.get(key)
+    cached = memo.states.get(key)
     if cached is not None:
         return cached
-    state = _derive_state(ws, task_id, tasks, declared, handoff, present, head)
-    ws.state_cache[key] = state
+    state = _derive_state(ws, task_id, tasks, declared, memo, handoff)
+    memo.states[key] = state
     return state
-
-
-def _declared_key(declared: dict[str, str] | None) -> _DeclaredKey:
-    """A hashable identity for a per-call command mapping.
-
-    None means "read the project's configuration", which is deterministic per
-    workspace; a mapping is identified by its contents, so two callers that read
-    the same configuration share the memo and two that read different ones do
-    not. `()` and None stay distinct: an empty mapping is a caller that chose to
-    skip the command comparison, not a caller that asked for the probe.
-    """
-    return None if declared is None else tuple(sorted(declared.items()))
 
 
 def _derive_state(
@@ -726,18 +721,16 @@ def _derive_state(
     task_id: str,
     tasks: dict[str, dict],
     declared: dict[str, str] | None,
+    memo: Memo,
     handoff: Handoff | None,
-    present: bool,
-    head: str,
 ) -> str:
     """`task_state` without the memo: the derivation itself, one task deep.
 
-    `handoff`, `present`, and `head` are what `task_state` already read to build
-    its memo key, passed on rather than read twice. Dependencies recurse through
-    `task_state`, so a chain is walked once per task rather than once per (task,
-    ancestor) pair.
+    `handoff` is what `task_state` already read to build its key, passed on
+    rather than read twice. Dependencies recurse through `task_state`, so a chain
+    is walked once per task rather than once per (task, ancestor) pair.
     """
-    if not present:
+    if not ws.path("handoffs", f"{task_id}.json").is_file():
         return "todo"
     if handoff is None:
         # Present but unreadable: a claim that cannot be judged is a refusal.
@@ -745,24 +738,36 @@ def _derive_state(
     # Anything the claim check can judge is judged by the same code the gate
     # runs, including an unreadable review or a review that contradicts the
     # handoff.
-    claim = check_claim(ws, task_id, handoff, declared)
+    claim = check_claim(ws, task_id, handoff, declared, memo)
     if not claim.ok:
         return "revise"
     for dep in tasks[task_id].get("depends_on", []):
-        if task_state(ws, dep, tasks, declared) != "merged":
+        if task_state(ws, dep, tasks, declared, memo) != "merged":
             return "revise"
-    if boundary_problems(ws, task_id, declared):
+    if boundary_problems(ws, task_id, declared, memo):
         return "revise"
 
+    head = _head(ws, memo)
     if claim.missing_review:
-        # At HEAD this is the `review` state: the work is waiting for a reviewer.
-        # Behind HEAD it is a task whose unapproved work is already in history,
-        # which is a revision, not a queue entry.
+        # At the tip this is the `review` state: the work is waiting for a
+        # reviewer. Behind HEAD it is a task whose unapproved work is already in
+        # history, which is a revision, not a queue entry.
         return "review" if _at_head(ws, handoff, head) else "revise"
     if commit_exists(ws.root, handoff.commit_sha):
         if head == handoff.commit_sha or is_ancestor(ws.root, handoff.commit_sha, "HEAD"):
             return "merged"
     return "revise"
+
+
+def _head(ws: Workspace, memo: Memo) -> str:
+    """HEAD, read once per invocation.
+
+    Part of the invocation's snapshot, not of any key: within one command nothing
+    moves it, and between commands the memo is gone.
+    """
+    if memo.head is None:
+        memo.head = head_sha(ws.root)
+    return memo.head
 
 
 def _at_head(ws: Workspace, handoff: Handoff, head: str) -> bool:
@@ -798,6 +803,7 @@ def gate(
     task_id: str,
     strict: bool = True,
     declared: dict[str, str] | None = None,
+    memo: Memo | None = None,
 ) -> Report:
     """Gate for one task: claim, evidence, review, and git must agree.
 
@@ -822,10 +828,13 @@ def gate(
 
     `declared` is accepted for callers that already have the project's commands
     in hand; when omitted they are read here from the project's own configuration.
-    It is a per-call argument, never workspace state: a mapping passed for one
+    `memo` carries this invocation's answers (see `Memo`); callers that gate
+    several tasks pass one to share the work, and nothing outlives the command.
+    Both are per-call arguments, never workspace state: a mapping passed for one
     task must not be replayed for the next, and the comparison must always end up
     against what the project declared.
     """
+    memo = memo if memo is not None else Memo()
     facts: dict[str, str] = {}
     problems: list[Problem] = []
 
@@ -836,12 +845,12 @@ def gate(
     if declared is None:
         declared = declared_commands(ws.root)
 
-    state = task_state(ws, task_id, tasks, declared)
+    state = task_state(ws, task_id, tasks, declared, memo)
     merged = state == "merged"
     facts["state"] = state
 
     for dep in tasks[task_id].get("depends_on", []):
-        dep_state = task_state(ws, dep, tasks, declared)
+        dep_state = task_state(ws, dep, tasks, declared, memo)
         facts[f"dep:{dep}"] = dep_state
         if dep_state != "merged":
             problems.append(
@@ -854,7 +863,7 @@ def gate(
         problems.append(Problem("handoff-missing", str(exc)))
         return Report(task_id, problems, facts)
     try:
-        claim = check_claim(ws, task_id, handoff, declared)
+        claim = check_claim(ws, task_id, handoff, declared, memo)
     except SchemaError as exc:
         problems.append(Problem("boundary-unsettled", str(exc)))
         return Report(task_id, problems, facts)
@@ -873,11 +882,11 @@ def gate(
     # further back, and the reason belongs in the report rather than in the
     # difference between two numbers.
     try:
-        problems.extend(boundary_problems(ws, task_id, declared))
+        problems.extend(boundary_problems(ws, task_id, declared, memo))
     except SchemaError as exc:
         problems.append(Problem("boundary-unsettled", str(exc)))
 
-    head = head_sha(ws.root)
+    head = _head(ws, memo)
     facts["head"] = head[:12] if head != UNBORN else "(unborn)"
 
     if commit_exists(ws.root, handoff.commit_sha) and not merged:

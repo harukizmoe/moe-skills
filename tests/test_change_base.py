@@ -685,14 +685,12 @@ class ChangeBaseTest(unittest.TestCase):
     # --- the working tree is not part of a settled task's state (REV-012) --
 
     def test_a_dirty_worktree_fails_the_gate_but_not_the_state(self) -> None:
-        # New rule: 0.3.0's `task_state` had no `merged` branch that could be
-        # distinguished from the gate's verdict this way, so there is no call to
-        # compare against. Pins the decision recorded in `task_state`'s
-        # docstring: `merged` says the claim agrees with git, not that the tree is
-        # clean. Dirt belongs to whoever is working now, so a merged task with an
-        # unrelated uncommitted edit reads `merged` and the gate refuses
-        # `worktree-dirty` at the same time. The docstring used to claim the gate
-        # "has nothing to say against it".
+        # Guard: 0.3.0's `task_state` also reports `merged` for a clean claim with
+        # an unrelated edit in the tree, so this passes under both rules and is
+        # not evidence of a fix. It pins the decision recorded in `task_state`'s
+        # docstring instead: `merged` says the claim agrees with git, not that the
+        # tree is clean. The docstring once claimed the gate "has nothing to say
+        # against it", which the `worktree-dirty` problem below disproves.
         self.repo.install()
         self.repo.write("src/fix.py", lines(5))
         sha = self.repo.commit("five-line fix")
@@ -730,12 +728,14 @@ class ChangeBaseTest(unittest.TestCase):
     # --- no state survives a call, and none is keyed by task id alone ------
 
     def test_declared_commands_do_not_leak_between_gate_calls(self) -> None:
-        # New rule: 0.3.0 takes no `declared` argument at all, so there is no
-        # 0.3.0 call to compare against — the regression this pins was introduced
-        # inside this branch (`c067c8f` stored the mapping on the Workspace) and
-        # the property it protects is that a caller cannot make the next call
-        # skip the comparison: whoever supplies the commands decides what
-        # "verified" means, so a mapping must not outlive the call that passed it.
+        # Guard: 0.3.0 takes `declared` as a parameter per call and never stores
+        # it, so this passes there too — it is not evidence of a fix. It pins the
+        # property the per-call parameter exists for: whoever supplies the
+        # commands decides what "verified" means, so a mapping must not outlive
+        # the call that passed it. The regression it guards against was
+        # introduced inside this branch (c067c8f stored the mapping on the
+        # Workspace), where a wrong mapping silently exempted every later gate on
+        # that object from `evidence-command`.
         self.repo.install(review_max=400)
         self.repo.write_tasks([TASK, "T-2"])
         self.repo.commit("chore: plan two tasks")
@@ -818,8 +818,8 @@ class ChangeBaseTest(unittest.TestCase):
         self.assertEqual("revise", task_state(ws, TASK))
         self.assertIn("review-self", {p.code for p in gate(ws, TASK).problems})
 
-        # Restoring the record restores the answer: the memo is keyed by content,
-        # not by "first answer wins".
+        # Restoring the record restores the answer: no answer survives the call
+        # that computed it, so there is no first-answer-wins to overwrite.
         handoff_path.write_text(json.dumps(original, indent=2))
         self.assertEqual("merged", task_state(ws, TASK))
 
@@ -853,6 +853,61 @@ class ChangeBaseTest(unittest.TestCase):
         self.repo.write("src/later.py", lines(5, "LATER"))
         self.repo.commit("unrelated later work")
         self.assertEqual("revise", task_state(ws, TASK))
+
+    # --- a memo answer never outlives its command (REV-017) ----------------
+
+    def test_a_next_command_reads_a_rewritten_tasks_file(self) -> None:
+        # Regression: REV-017. The memos lived on the `Workspace` and no key
+        # included `tasks.json`, although a task's state depends on the graph:
+        # `depends_on` refuses an unsettled dependency, and `boundary_problems`
+        # bounds the range by it. Editing the graph and asking again on the same
+        # Workspace replayed the answer computed from the old graph.
+        self.repo.install()
+        self.repo.write_tasks([TASK, "T-2"], {"T-2": [TASK]})
+        self.repo.write("src/fix.py", lines(5))
+        sha = self.repo.commit("five-line fix")
+        evidence = self.repo.both_evidence("T-2", sha)
+        self.repo.handoff("T-2", sha=sha, evidence=evidence)
+
+        ws = Workspace(self.repo.root)
+        rows = {row["task_id"]: row["state"] for row in _status_rows(ws)}
+        self.assertEqual("revise", rows["T-2"])
+        self.assertEqual("todo", rows[TASK])
+
+        # The coordinator drops the dependency; `T-1` is still unstarted, so the
+        # only thing that changed is the graph.
+        self.repo.write_tasks([TASK, "T-2"])
+        rows = {row["task_id"]: row["state"] for row in _status_rows(ws)}
+        self.assertEqual("merged", rows["T-2"])
+
+    def test_a_next_command_reads_a_rewritten_dependency_claim(self) -> None:
+        # Regression: REV-017's other half. A dependency's own state is an input
+        # to its dependents, and it was not part of any key: a review rewritten
+        # under the same commit turned the dependency into `revise` while the
+        # dependent kept reading `review` — "dispatch a reviewer" for work whose
+        # prerequisite had just been sent back.
+        self.repo.install(review_max=400)
+        self.repo.write_tasks([TASK, "T-2"], {"T-2": [TASK]})
+
+        self.repo.write("src/small.py", lines(5))
+        first = self.repo.commit("T-1 fix")
+        self.repo.review(TASK, first, reviewer="RevT-1")
+        self.repo.handoff(TASK, sha=first, evidence=self.repo.both_evidence(TASK, first))
+
+        self.repo.write("src/big.py", lines(1200, "BIG"))
+        second = self.repo.commit("T-2 big change")
+        self.repo.handoff("T-2", sha=second, evidence=self.repo.both_evidence("T-2", second))
+
+        ws = Workspace(self.repo.root)
+        rows = {row["task_id"]: row["state"] for row in _status_rows(ws)}
+        self.assertEqual("merged", rows[TASK])
+        self.assertEqual("review", rows["T-2"])
+
+        # Same reviewed commit, different verdict: only the review file changed.
+        self.repo.review(TASK, first, verdict="changes_requested", reviewer="RevT-1")
+        rows = {row["task_id"]: row["state"] for row in _status_rows(ws)}
+        self.assertEqual("revise", rows[TASK])
+        self.assertEqual("revise", rows["T-2"])
 
     # --- `review` means the work is in this branch (REV-015) ---------------
 
@@ -905,41 +960,62 @@ class ChangeBaseTest(unittest.TestCase):
             self.repo.review(task_id, sha, reviewer="RevChain")
             self.repo.handoff(task_id, sha=sha, evidence=evidence)
 
-    def _claim_checks_for_status(self, count: int) -> int:
-        """How many times `status` asks the claim check, for `count` tasks."""
+    def _claim_work_for_status(self, count: int) -> tuple[int, int]:
+        """`status` on `count` tasks: (claim-check calls, actual derivations).
+
+        The first number counts every `check_claim` entry (memo hits included);
+        the second counts only the ones that had to walk git. What keeps `status`
+        linear is the second staying equal to the task count.
+        """
         self._merged_chain(count)
-        calls = 0
-        original = rules.check_claim
+        asked = 0
+        judged = 0
+        original_check = rules.check_claim
+        original_judge = rules._judge_claim
 
-        def counting(*args, **kwargs):
-            nonlocal calls
-            calls += 1
-            return original(*args, **kwargs)
+        def counting_check(*args, **kwargs):
+            nonlocal asked
+            asked += 1
+            return original_check(*args, **kwargs)
 
-        rules.check_claim = counting
+        def counting_judge(*args, **kwargs):
+            nonlocal judged
+            judged += 1
+            return original_judge(*args, **kwargs)
+
+        rules.check_claim = counting_check
+        rules._judge_claim = counting_judge
         try:
             rows = _status_rows(Workspace(self.repo.root))
         finally:
-            rules.check_claim = original
+            rules.check_claim = original_check
+            rules._judge_claim = original_judge
         self.assertTrue(all(row["gate_ok"] for row in rows))
-        return calls
+        return asked, judged
 
-    def test_status_asks_the_claim_check_a_linear_number_of_times(self) -> None:
+    def test_status_derives_each_task_state_exactly_once(self) -> None:
         # Guard: `status` is linear in both rules, so this is not evidence of a
-        # fix — it pins the cost that widening the memo keys (REV-014) could
-        # quietly destroy. Each task is derived once and gated once, and a
-        # dependency's settlement is memoized, so doubling the chain must roughly
-        # double the work, not quadruple it. `status` is what a coordinator reads
-        # on every dispatch, so a quadratic walk would be unusable long before the
-        # task count where it matters.
-        small = self._claim_checks_for_status(6)
+        # fix — it pins the cost of the per-invocation `Memo`, which is what keeps
+        # `status` usable now that there is no cross-call cache. The assertion is
+        # on *derivations*, not on calls: one `check_claim` per task must actually
+        # walk git, and every other caller must hit the invocation's memo. A
+        # design that shared nothing would derive a task once per dependent and
+        # turn the walk quadratic; a design that cached across commands is the
+        # defect this round removed.
+        small = self._claim_work_for_status(6)
         # A fresh repository per measurement: two chains in one repo would share
         # task ids and the second install would be measured against the first.
         self.repo.cleanup()
         self.repo = Repo()
         self.addCleanup(self.repo.cleanup)
-        large = self._claim_checks_for_status(12)
-        self.assertLess(large, small * 2.5, f"6 tasks: {small} calls, 12: {large}")
+        large = self._claim_work_for_status(12)
+        # Exactly one derivation per task, whatever else asks: `_status_rows`
+        # states each task and gates it (3n - 1 entries for a chain), and every
+        # entry after the first is a memo hit.
+        self.assertEqual(6, small[1])
+        self.assertEqual(12, large[1])
+        self.assertLessEqual(small[0], 3 * 6)
+        self.assertLessEqual(large[0], 3 * 12)
 
 
 if __name__ == "__main__":

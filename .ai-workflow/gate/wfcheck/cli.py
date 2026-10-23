@@ -29,6 +29,7 @@ from . import model
 from .model import EVIDENCE_KINDS, Review, SchemaError
 from .rules import (
     REQUIRED_EVIDENCE,
+    Memo,
     Workspace,
     gate,
     task_state,
@@ -394,16 +395,18 @@ def cmd_review(args: argparse.Namespace) -> int:
 def cmd_ready(args: argparse.Namespace) -> int:
     ws = Workspace(_root(args))
     tasks = ws.tasks()
-    # Read the project's commands once and pass them down: the answer must be
-    # the same for every task, and probing the file per task is a subprocess per
-    # task for no extra information.
+    # Read the project's commands and keep one memo for this invocation: the
+    # answer must be the same for every task, and the work of deriving one task's
+    # state is the same work a dependent would repeat. Nothing here survives the
+    # command.
     declared = declared_commands(ws.root, REQUIRED_EVIDENCE)
+    memo = Memo()
     ready = [
         task_id
         for task_id, item in tasks.items()
-        if task_state(ws, task_id, tasks, declared) == "todo"
+        if task_state(ws, task_id, tasks, declared, memo) == "todo"
         and all(
-            task_state(ws, dep, tasks, declared) == "merged"
+            task_state(ws, dep, tasks, declared, memo) == "merged"
             for dep in item.get("depends_on", [])
         )
     ]
@@ -421,24 +424,28 @@ def _review_label(row: dict) -> str:
     return f"r{review.round} {review.verdict}" if review else "(no review)"
 
 
-def _status_rows(ws: Workspace) -> list[dict]:
+def _status_rows(ws: Workspace, memo: Memo | None = None) -> list[dict]:
     """One row per task: state, latest review, and the gate's verdict.
 
     `gate` is what re-runs evidence; this only reads recorded artifacts. The
-    declared commands are read once and threaded through every task, so `status`
-    is linear in the number of tasks: each task's state is derived once (memoized
-    in `Workspace.state_cache`) and each gate reuses those answers.
+    declared commands and one `Memo` are created here and threaded through every
+    task, so `status` is linear in the number of tasks: each task's state is
+    derived once and each gate reuses those answers and the claims behind them.
+    The memo dies with the command, so the next `status` reads the files again.
     """
     rows: list[dict] = []
     tasks = ws.tasks()
     declared = declared_commands(ws.root, REQUIRED_EVIDENCE)
+    memo = memo if memo is not None else Memo()
     for task_id in tasks:
         rows.append(
             {
                 "task_id": task_id,
-                "state": task_state(ws, task_id, tasks, declared),
+                "state": task_state(ws, task_id, tasks, declared, memo),
                 "review": _latest_review(ws, task_id),
-                "gate_ok": gate(ws, task_id, strict=False, declared=declared).ok,
+                "gate_ok": gate(
+                    ws, task_id, strict=False, declared=declared, memo=memo
+                ).ok,
             }
         )
     return rows
@@ -459,8 +466,12 @@ def _status_lines(rows: list[dict]) -> list[str]:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    """Every task's derived state, latest review, and whether the gate would pass."""
-    rows = _status_rows(Workspace(_root(args)))
+    """Every task's derived state, latest review, and whether the gate would pass.
+
+    One `Memo` for the whole listing: answers are shared between a task and the
+    tasks that depend on it, and nothing outlives the command.
+    """
+    rows = _status_rows(Workspace(_root(args)), Memo())
     if rows:
         print("\n".join(_status_lines(rows)))
     else:
@@ -493,7 +504,12 @@ def cmd_gate(args: argparse.Namespace) -> int:
     root = _root(args)
     ws = Workspace(root)
     try:
-        report = gate(ws, args.task, declared=declared_commands(root, REQUIRED_EVIDENCE))
+        report = gate(
+            ws,
+            args.task,
+            declared=declared_commands(root, REQUIRED_EVIDENCE),
+            memo=Memo(),
+        )
     except SchemaError as exc:
         print(f"gate {args.task} FAIL\n  - schema: {exc}")
         return 1

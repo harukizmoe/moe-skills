@@ -56,14 +56,20 @@ Format: Keep a Changelog; versioning: SemVer. Versions are tagged
   or an ancestor of it. It is not a statement about the working tree — an
   unrelated uncommitted edit still fails `gate` with `worktree-dirty`, and that
   is recorded as deliberate rather than as a contradiction between the two.
-- **A derived answer is memoized only while the artifacts it read are unchanged.**
-  The per-run memos that keep `status` linear are keyed by the *content* of the
-  handoff, of the evidence records it names, and of the task's reviews (plus HEAD
-  and the declared commands), not by the task id or the commit. Rewriting a
-  handoff's `author`, flipping an evidence `exit_code`, adding a review round, or
-  moving HEAD therefore re-derives the state on the same `Workspace`; a keyed-by-
-  commit memo used to keep reporting `merged` beside a gate that refused
-  `review-self`.
+- **A derived answer is memoized for the duration of one command, never across
+  commands.** The memos that keep `status` linear are created at the top of an
+  entry point, passed down, and discarded when the command returns; they are not
+  stored on the workspace. Within one command nothing rewrites the artifacts
+  (each entry point either reads or writes, never both), so a coarse key of
+  (task, commit, tree) is enough. Between commands nothing survives, so a
+  handoff whose `author` was rewritten, an evidence record whose `exit_code`
+  flipped, a review round that appeared, or an edited `tasks.json` is read fresh
+  instead of replayed from a cache. Two earlier designs failed here — keying by
+  task id, then keying by artifact digests and widening the key each time a
+  review found an input the key had missed. A cache whose correctness rests on
+  having enumerated every input is a bug waiting for the next reader, so the
+  lifetime of the cache is now the invariant: no answer outlives the command
+  that computed it.
 - `review` requires the commit to be in the branch. The "at HEAD" test accepts
   trailing state-only commits (that is how `finish` records a handoff), but it
   also demands ancestry: on a side branch the state-only test was vacuously true,
