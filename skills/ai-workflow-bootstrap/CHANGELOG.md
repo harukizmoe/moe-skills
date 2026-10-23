@@ -21,12 +21,13 @@ Format: Keep a Changelog; versioning: SemVer. Versions are tagged
   same derived range.
 - **A boundary must be earned.** Only `depends_on` entries may bound a range, and
   only once that dependency is settled: evidence green against its own tree, plus
-  an approved review of its own commit when its size required one. Anything else
-  draws `boundary-unsettled`. A handoff naming an interior commit of someone
-  else's work therefore buys nothing until its author produces the evidence and
-  the review that commit needs — the free "write one JSON, report 300" becomes a
-  full review round. Work from a sibling that is not a declared dependency is
-  counted rather than assumed to be behind the range.
+  an approved review of its own commit when its size required one. A dependency
+  with a handoff that cannot be settled draws `boundary-unsettled`; one that has
+  not started draws `dependency-open`. A handoff naming an interior commit of
+  someone else's work therefore buys nothing until its author produces the
+  evidence and the review that commit needs — the free "write one JSON, report
+  300" becomes a full review round. Work from a sibling that is not a declared
+  dependency is counted rather than assumed to be behind the range.
 - An install is excluded only when it carried nothing else: a commit that added
   `.ai-workflow/` and touched only `.ai-workflow/`, `.omp/`, `AGENTS.md` and
   `.gitignore` is skipped past, because vendored tooling is not authored work. A

@@ -146,11 +146,13 @@ a task split over five commits is measured as all five rather than as the last o
 
 A boundary must be earned. Only `depends_on` entries count, and only once that
 dependency is settled: evidence green against its own tree, and an approved review
-of its own commit if its size required one. Otherwise the gate refuses this task
-with `boundary-unsettled`. Work from a task you did not declare as a dependency is
-therefore never assumed to be behind you — it is counted, which can ask for a
-review you would have escaped by declaring the dependency. `status` and `gate`
-print the size and the limit, so a skipped review is visible rather than silent.
+of its own commit if its size required one. A dependency with a handoff that
+cannot be settled refuses this task with `boundary-unsettled`; one that has not
+started refuses it with `dependency-open`. Work from a task you did not declare
+as a dependency is therefore never assumed to be behind you — it is counted,
+which can ask for a review you would have escaped by declaring the dependency.
+`status` and `gate` print the size and the limit, so a skipped review is visible
+rather than silent.
 
 ## Check state, never ask
 

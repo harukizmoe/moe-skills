@@ -41,11 +41,13 @@ from wfcheck.gitinfo import (  # noqa: E402
     diff_size,
     install_anchor,
 )
+from wfcheck.model import SchemaError  # noqa: E402
 from wfcheck.rules import (  # noqa: E402
     Workspace,
     gate,
     needs_review,
     task_boundaries,
+    task_state,
 )
 
 TASK = "T-1"
@@ -469,6 +471,171 @@ class ChangeBaseTest(unittest.TestCase):
             "install.sh wrote a path INSTALL_PATHS does not list",
         )
         self.assertEqual(install, install_anchor(self.repo.root, install))
+
+    # --- a boundary must be a claim its own gate would pass (REV-005) ------
+
+    def _four_commits_and_dep(self, commit_sha: str) -> list[str]:
+        """T-9's handoff names `commit_sha`; T-1 depends on it and owns the tail.
+
+        Returns the four 300-line shas, so a caller can choose the interior
+        commit a forged or imperfect dependency claims.
+        """
+        self.repo.install(review_max=400)
+        shas = []
+        for index in range(4):
+            self.repo.write(f"src/part{index}.py", lines(300, f"PART{index}"))
+            shas.append(self.repo.commit(f"part {index}"))
+        self.repo.write_tasks([TASK, "T-9"], deps={TASK: ["T-9"]})
+        return shas
+
+    def _dep_handoff(self, sha: str, evidence: list[str], reviewer: str = "RevT-9") -> None:
+        if evidence:
+            self.repo.review("T-9", sha, reviewer=reviewer)
+        self.repo.handoff("T-9", sha=sha, evidence=evidence)
+
+    def test_a_self_reviewed_dependency_cannot_bound_the_range(self) -> None:
+        # Regression: REV-005 A. The dependency's own review names its author, so
+        # its gate refuses `review-self`. `_settled` used to re-derive settlement
+        # from a subset of the gate's checks and accepted it, letting 300 of 1200
+        # authored lines merge with no review. Settlement now *is* the claim check.
+        shas = self._four_commits_and_dep("")
+        boundary = shas[1]
+        self._dep_handoff(boundary, self.repo.both_evidence("T-9", boundary), reviewer="DevT-9")
+        self.repo.handoff(TASK, sha=shas[-1])
+
+        ws = Workspace(self.repo.root)
+        self.assertIn("review-self", {p.code for p in gate(ws, "T-9").problems})
+        self.assertEqual([], task_boundaries(ws, TASK))
+        report = gate(ws, TASK)
+        self.assertIn("boundary-unsettled", self.codes(report))
+        self.assertEqual("1200 lines, review required over 400", report.facts["change_size"])
+
+    def test_a_dependency_whose_tree_does_not_match_its_commit_cannot_bound(self) -> None:
+        # Regression: REV-005 B. Handoff and evidence agree on a tree that is not
+        # the commit's, so settlement's local comparison passed while the gate
+        # refused `tree-mismatch`. Same hole, different check.
+        shas = self._four_commits_and_dep("")
+        boundary = shas[1]
+        evidence = self.repo.both_evidence("T-9", boundary)
+        forged = "f" * 40
+        for rel in evidence:
+            payload = json.loads((self.repo.root / rel).read_text())
+            payload["tree"] = forged
+            self.repo.write(rel, json.dumps(payload))
+        self.repo.review("T-9", boundary)
+        self.repo.write(
+            ".ai-workflow/handoffs/T-9.json",
+            json.dumps(
+                {
+                    "task_id": "T-9",
+                    "commit_sha": boundary,
+                    "tree": forged,
+                    "evidence": evidence,
+                    "author": "DevT-9",
+                    "author_role": "developer",
+                },
+                indent=2,
+            ),
+        )
+        self.repo.commit("chore: T-9 handoff")
+        self.repo.handoff(TASK, sha=shas[-1])
+
+        ws = Workspace(self.repo.root)
+        self.assertIn("tree-mismatch", {p.code for p in gate(ws, "T-9").problems})
+        self.assertEqual([], task_boundaries(ws, TASK))
+        self.assertIn("boundary-unsettled", self.codes(gate(ws, TASK)))
+
+    def test_evidence_belonging_to_another_task_cannot_settle_a_dependency(self) -> None:
+        # Regression: REV-005 C. The records are green at the dependency's tree but
+        # name a different task; the gate refuses `evidence-task`, so the boundary
+        # must be refused too.
+        shas = self._four_commits_and_dep("")
+        boundary = shas[1]
+        rels = []
+        for kind in ("test", "check"):
+            rel = f".ai-workflow/evidence/T-9-{kind}.json"
+            self.repo.write(
+                rel,
+                json.dumps(
+                    {
+                        "task_id": "T-OTHER",
+                        "kind": kind,
+                        "exit_code": 0,
+                        "command": "true",
+                        "tree": commit_tree(self.repo.root, boundary),
+                    },
+                    indent=2,
+                ),
+            )
+            rels.append(rel)
+        self.repo.review("T-9", boundary)
+        self.repo.handoff("T-9", sha=boundary, evidence=rels)
+        self.repo.handoff(TASK, sha=shas[-1])
+
+        ws = Workspace(self.repo.root)
+        dep_codes = {p.code for p in gate(ws, "T-9").problems}
+        self.assertIn("evidence-task", dep_codes)
+        self.assertEqual([], task_boundaries(ws, TASK))
+        self.assertIn("boundary-unsettled", self.codes(gate(ws, TASK)))
+
+    # --- state and gate agree (REV-006) ------------------------------------
+
+    def test_a_task_refused_for_an_open_dependency_is_not_merged(self) -> None:
+        # Regression: REV-006. T-1's own artifacts are clean and approved; only its
+        # dependency is untouched. `task_state` used to map just `boundary-unsettled`
+        # to revise, so it printed `merged`, and T-2 then read `dep:T-1 merged` and
+        # passed — an unstarted dependency laundered through two levels.
+        self.repo.install(review_max=400)
+        self.repo.write_tasks(["T-0", TASK, "T-2"], deps={TASK: ["T-0"], "T-2": [TASK]})
+        self.repo.commit("chore: plan")
+        self.repo.write("src/t1.py", lines(900, "T1"))
+        sha = self.repo.commit("T-1 work")
+        evidence = self.repo.both_evidence(TASK, sha)
+        self.repo.review(TASK, sha)
+        self.repo.handoff(TASK, sha=sha, evidence=evidence)
+        self.repo.write("src/t2.py", lines(5, "T2"))
+        sha2 = self.repo.commit("T-2 work")
+        evidence2 = self.repo.both_evidence("T-2", sha2)
+        self.repo.handoff("T-2", sha=sha2, evidence=evidence2)
+
+        ws = Workspace(self.repo.root)
+        report = gate(ws, TASK)
+        self.assertIn("dependency-open", self.codes(report))
+        self.assertEqual("revise", report.facts["state"])
+        self.assertEqual("revise", task_state(ws, TASK))
+        # And the dependent cannot inherit the laundering.
+        dependent = gate(ws, "T-2")
+        self.assertIn("dependency-open", self.codes(dependent))
+
+    # --- a dependency that never started is not a boundary claim (REV-007) -
+
+    def test_a_dependency_without_a_handoff_is_open_not_a_stale_boundary(self) -> None:
+        # Guard: the code already deferred this case; the docs said it was
+        # `boundary-unsettled`. Pin the behaviour so prose and code agree: no
+        # handoff means no boundary claim to judge, only missing work.
+        self.repo.install(review_max=400)
+        self.repo.write_tasks(["T-0", TASK], deps={TASK: ["T-0"]})
+        self.repo.commit("chore: plan")
+        self.repo.write("src/t1.py", lines(5, "T1"))
+        sha = self.repo.commit("T-1 work")
+        evidence = self.repo.both_evidence(TASK, sha)
+        self.repo.handoff(TASK, sha=sha, evidence=evidence)
+
+        report = gate(Workspace(self.repo.root), TASK)
+        self.assertIn("dependency-open", self.codes(report))
+        self.assertNotIn("boundary-unsettled", self.codes(report))
+
+    # --- duplicate dependencies are a schema error (REV-008) ---------------
+
+    def test_a_duplicate_dependency_is_rejected(self) -> None:
+        # Regression: repeated entries duplicated the refusal line and overwrote
+        # the same fact; the graph shape the schema accepts should be the one the
+        # gate can report once.
+        self.repo.install()
+        self.repo.write_tasks(["T-0", TASK], deps={TASK: ["T-0", "T-0"]})
+        with self.assertRaises(SchemaError) as caught:
+            Workspace(self.repo.root).tasks()
+        self.assertIn("twice", str(caught.exception))
 
 
 if __name__ == "__main__":

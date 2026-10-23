@@ -144,9 +144,11 @@ holds.
   `depends_on` entries and nothing else. A dependency may serve as a boundary
   only if it is settled — it has a handoff, every required evidence kind ran
   green against that handoff's tree, and if its own change needs review, that
-  review is approved at its handoff commit. Otherwise the dependent task is
-  refused as `boundary-unsettled`. A task with no dependencies measures from the
-  install anchor.
+  review is approved at its handoff commit. A dependency with a handoff that
+  cannot be settled refuses the dependent task as `boundary-unsettled`; a
+  dependency that has not started at all refuses it as `dependency-open`, since
+  there is no boundary claim to judge, only missing work. A task with no
+  dependencies measures from the install anchor.
 - Why D-007 was wrong: "no commit may be exempt from measurement" sounds like the
   right invariant but has no teeth. Every range runs from a boundary to a
   handoff, and those ranges tile the history, so the union covers everything —
