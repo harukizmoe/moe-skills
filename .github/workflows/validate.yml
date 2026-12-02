@@ -16,5 +16,11 @@ jobs:
         with:
           python-version: '3.x'
 
+      - name: Install image test dependencies
+        run: python3 -m pip install pillow numpy
+
       - name: Validate skills
         run: python3 scripts/validate_skills.py
+
+      - name: Test portrait retouch
+        run: python3 -m unittest discover -s skills/portrait-retouch/tests -v

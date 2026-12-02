@@ -11,6 +11,7 @@ installable.
 | [ai-workflow-bootstrap](skills/ai-workflow-bootstrap/) | Initialise a repository-level AI coding workflow with a gate that refuses agent self-reports: evidence bound to a content hash, reviews that name the commit they judged, handoffs and reviews that name their author, and architect/developer/reviewer roles. | 0.3.1 |
 | [anime-into-photo](skills/anime-into-photo/) | Composite a 2D anime character into a photographed real-world scene: read the scene's light and camera, place and ground the figure, match colour, bridge the silhouette, unify texture. | 0.1.0 |
 | [herdr-collab](skills/herdr-collab/) | Herdr layout and pane commands plus agent lifecycle: create panes, start agents, discover, verify, prompt, and read coding-agent results. | 0.1.2 |
+| [portrait-retouch](skills/portrait-retouch/) | Retouch a portrait, and when explicitly asked, subtly reshape face, nose or body within an identity-preserving budget: diagnose light, exposure, colour, skin and silhouette; heal temporary defects; separate tone from texture; shape light; grade for skin continuity; verify at three scales with a measured gate and a geometry audit. Editor-agnostic. | 0.1.0 |
 
 ## Installation
 
@@ -41,6 +42,9 @@ Update with `npx skills update`.
 - Local structure check: `python3 scripts/validate_skills.py` — the same script
   CI runs (`.github/workflows/validate.yml`). Standard library only; it needs no
   install. Tests for the validator: `python3 -m unittest discover -s tests -t .`.
+- Portrait-retouch gate and geometry tests:
+  `python3 -m unittest discover -s skills/portrait-retouch/tests` (needs Pillow
+  and NumPy; CI installs both).
 
 ## License
 
