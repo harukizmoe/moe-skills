@@ -4,7 +4,7 @@ description: "Composite a 2D anime character into a photographed real-world scen
 license: MIT
 compatibility: "GIMP 3.x for the named operations; the optional GIMP MCP server drives the same edits from an agent. Any raster editor with layer masks, blend modes, curves, and Gaussian blur can follow the pipeline."
 metadata:
-  version: 0.1.0
+  version: 0.2.0
   owner: harukizmoe
   source: https://github.com/harukizmoe/moe-skills
 ---
@@ -40,13 +40,18 @@ Do the passes in order. Each pass has a check before the next one starts.
 | 0 Read the scene | where is the light, what colour, where is the camera | write the six readings down |
 | 1 Prepare the character | is the alpha clean, is the resolution final | zoom 200% on the silhouette |
 | 2 Place | does the character occupy the right part of the ground plane | squint: does the figure belong in the frame |
-| 3 Ground | what does the character do to the ground | shadow direction matches a real shadow in the photo |
-| 4 Match colour | which way does the light travel through the images | grayscale: figure sits inside the scene's value range |
+| 3 Ground | what does the character do to the ground | shadow direction, length, and blur match a real shadow in the photo |
+| 4 Match colour | which way does the light travel through the images | Threshold: no pixel brighter than the light source |
 | 5 Bridge the edge | what light lands on the silhouette | zoom 200%: no fringe, no dark outline |
 | 6 Unify texture | what camera took this | at 100%: grain and sharpness indistinguishable |
 | 7 Verify | can a stranger find the fake in one second | run the checklist at the end |
 
 ## Pass 0: read the scene before touching the character
+
+When the frame is still a choice, pick the character first: a pose that touches the
+world (sitting, leaning, a hand on a railing) gives pass 3 something to work with.
+Then shoot, find, or generate a plate whose light matches that pose. A pose floating
+in mid-air costs more than any grade can fix.
 
 Six readings. Write them down; every later decision references them.
 
@@ -75,11 +80,15 @@ source is what makes pass 5 cheap and convincing.
 - Work at final size. Downscale the art once, to the size it will occupy in the
   composite, with a good resampler (Lanczos). Scaling after grading re-softens the
   lines and undoes the edge work.
-- Check the alpha at 200%. Anime PNGs commonly carry a **light fringe** from a white
-  or coloured background. On a dark scene that fringe becomes a halo.
-- Remove the fringe before compositing: `Colors > Color to Alpha` against the fringe
-  colour, or shrink the mask 1 to 2 px and feather 0.5 to 1 px. Keep the line art;
-  do not erode it away.
+- Check the alpha at 200%. Two fringes exist. A **light fringe** comes from a white
+  or bright background; `Colors > Color to Alpha` against that colour fixes it. A
+  **dark fringe** comes from a black background, and the same trick leaves a dirty
+  outline; rebuild the edge colour instead, painting the 1 to 2 px boundary with
+  colours sampled from the character.
+- Do not shrink every edge. Hair, fur, and thin props live in semi-transparent
+  pixels; a uniform 1 to 2 px erode deletes them. Keep the soft edge where it is
+  and fix only the hard body edge. This is the edge/core split: one matte for the
+  solid core, one for the soft edge.
 - If the character is a screenshot on a solid background, extract with the Paths
   tool or Foreground Select, not a single fuzzy-select click. Hair and thin props
   need the path.
@@ -93,6 +102,9 @@ source is what makes pass 5 cheap and convincing.
   An adult is about 1.7 m; use the object to convert the photo's pixels to metres.
 - Stand the figure on the **ground plane**, not on the frame bottom. Find where the
   ground meets the character's feet using the photo's perspective lines.
+- Layer order is part of placement. Cut the plate's own foreground occluders
+  (railing, grass, chair back, table edge) onto a layer above the character, so the
+  world passes in front of the figure. They are blurred in pass 6, never left sharp.
 - Do not warp the face to force perspective. Anime art is drawn near eye level. If
   the scene is a strong low or high angle, pick a different scene.
 - **Mirror the character** (`Layer > Transform > Flip Horizontally`) when the
@@ -105,15 +117,31 @@ source is what makes pass 5 cheap and convincing.
 
 This is the single largest "pasted" tell.
 
-- **Contact shadow**: a small, dark, soft ellipse under the feet. Width about a
-  third of the figure's height, height about a tenth, blur 2 to 4 percent of the
-  figure's height. Multiply, 40 to 70 percent opacity, colour sampled from the
-  scene's own shadows (not pure black).
+- **Harvest before you draw.** If the anime frame came with a painted shadow, cut
+  it out with the character. If the source shadow sits on white, duplicate the
+  layer, set blend mode `Darken`, then use `Colors > Curves` to map the white point
+  left until near-white becomes pure white and disappears. That shadow is already
+  shaped and blurred correctly.
+- **Contact shadow**: darkest at the contact point, softer outward, following the
+  shape of the foot or object. A soft brush on a Multiply layer does this better
+  than an ellipse; the ellipse is only the starting block. Width about a third of
+  the figure's height, blur 2 to 4 percent. Colour from the scene's shadows, never
+  pure black.
 - **Cast shadow**: length = figure height × cot(key elevation). Direction from
-  pass 0. Blur grows with distance from the feet because the shadow softens. Opacity
-  falls off away from the contact, 30 to 50 percent near the feet.
+  pass 0. Opacity falls off away from the contact, 30 to 50 percent near the feet.
+- **Shadow value follows the surface**: a shadow is about half the local value. A
+  white wall (V100) falls to about V50, a mid-grey (V50) to about V25. This is a
+  better target than a fixed opacity.
+- **Shadow blur is a second, independent match.** Direction and length can be right
+  and the shadow still reads false because the plate's shadows are sharper or
+  softer. Match the plate's own shadow edges, and keep the blur growing with
+  distance from the contact.
 - **Ambient occlusion**: darken where the body meets itself or the ground (under
   shoes, behind legs). Multiply, small radius.
+- **Bounce and spill**: add light from a bright neighbour on the shadow side
+  (`Screen` 10 to 15 percent, in that neighbour's colour), and paint that colour
+  onto the character's surfaces facing the neighbour: green on shoe sides near
+  grass, warm on cloth near a wall.
 - **Ground interaction**: put one real element in front of the feet. A blade of
   grass, a stone, a step edge, a splash. Clone it from the photo or paint it. This
   breaks the silhouette at the ground line and does more than any shadow.
@@ -122,20 +150,32 @@ This is the single largest "pasted" tell.
 
 ## Pass 4: match colour
 
-One anchor only: **grade the scene to the character's painted light, then apply one
-gentle global grade to the character**. Grading both toward each other muddies both.
+Match two axes separately, or the grade fights itself.
+
+**Luminance first.** The character's darkest and brightest areas must sit inside the
+scene's range. Measure with `Colors > Threshold`: drag until the scene's light
+source goes black. Nothing on the character may still be white; a highlight
+brighter than the light that made it is impossible. Correct with `Colors > Levels`
+on a duplicate of the character set to `Luminosity` mode, so colour is untouched.
+
+**Colour second, one anchor.** Grade the scene's lit colour toward the character's
+painted light. Grading both toward each other muddies both.
 
 1. Sample the character's lit skin and lit cloth. Note hue and value.
 2. On the background: `Colors > Curves` per channel, or `Colors > Color Balance`,
    until the scene's lit surfaces move toward the character's light colour. Small
    moves; the photo must stay plausible.
-3. On the character: one `Colors > Levels` per channel to fit the character's black
-   point and white point inside the scene's range, plus `Colors > Hue-Saturation`
-   to pull saturation down 5 to 15 percent. Photos are less saturated than cel art.
+3. On the character: `Colors > Hue-Saturation` to pull saturation down 5 to 15
+   percent. Photos are less saturated than cel art.
 4. Add a **scene-light veil**: a solid layer of the scene's average light colour,
    blend mode `Soft Light` or `Overlay`, 3 to 8 percent opacity, over the character.
-   This puts the scene's light colour into every pixel without painting.
-5. Keep the character's own shadow shapes. If the grade flattens the painted
+   On a colourful plate, use the plate instead: duplicate the blurred background,
+   mask it with the character's alpha, blend `Color` at 15 to 25 percent.
+5. **Local relight is allowed.** Do not repaint the line art, but a 50 percent grey
+   layer masked to the character, in `Overlay` mode, with low-opacity Dodge/Burn
+   (`Shift+D`) along the key direction restores the lit and shadow sides a global
+   grade flattened. Shading, not redrawing.
+6. Keep the character's own shadow shapes. If the grade flattens the painted
    shading, back off.
 
 Check: desaturate the composite (`Colors > Desaturate…`, Luminance). The figure's
@@ -145,16 +185,22 @@ value range must sit inside the scene's, not brighter or darker as a whole.
 
 Edges are where the eye checks whether two images are one.
 
-- **Light wrap**: duplicate the background, Gaussian blur 10 to 20 px, clip it to
-  the character's alpha, blend `Screen` or `Soft Light`, 10 to 25 percent. This is
-  physically what happens: a bright scene bleeds around a silhouette.
+- **Light wrap**: the light must straddle the silhouette, not just sit inside it.
+  Duplicate the background. Select the character's alpha, `Select > Grow` 2 px,
+  invert and delete, so only the plate inside that grown silhouette remains. Select
+  the alpha again, `Select > Shrink` 5 px, delete the inside; what remains crosses
+  the edge. Blur it 4 px at a 1k-wide image (scale with resolution), blend `Screen`
+  for a bright scene or `Soft Light` for a dark one, 10 to 25 percent opacity. Mask
+  it off flat front planes (chest, front of skirt) and keep it on shoulders, hair
+  tips, and top edges.
 - **Rim light**: on the key side, a 2 to 4 px bright edge in the scene's key colour,
   blurred 1 px, `Screen` 30 to 60 percent. Build it from the alpha
   (`Layer > Transparency > Alpha to Selection`, then `Select > Border`), so it
   follows the real silhouette.
-- **Atmosphere**: a gradient of the scene's haze or sky colour, 5 to 15 percent,
-  stronger near the background and near bright sources. Do not veil the character
-  evenly; distance haze belongs behind it.
+- **Atmosphere**: at portrait distances real haze is almost zero. A veil on the
+  figure is backlight scatter or flare, not atmospheric perspective. Keep the
+  gradient behind the figure, of the scene's haze or sky colour, 5 to 15 percent,
+  stronger near bright sources.
 - **Bloom**: when a bright source is behind the character, duplicate that source,
   blur it wide, `Screen`, and let it spill over the silhouette. A few percent is
   enough to fuse the edges.
@@ -164,29 +210,43 @@ from the scene, not from the character's old background.
 
 ## Pass 6: unify texture
 
-The last pass makes both images come from one camera.
+This is the camera chain. Apply it in order, and apply the lens parts to the
+character before it merges with the plate.
 
-- **Grain**: merge to a new layer (`Layer > New from Visible`), add
-  `Filters > Noise > RGB Noise`, 2 to 4 percent, or overlay a real grain texture at
-  low opacity. Match the photo's grain size, not its strength alone.
-- **Sharpness**: the character should be as sharp as the photo's focal plane. If
-  the background is blurred, leave the character sharp; do not sharpen the art.
-  If the character is meant to be mid-distance, blur it 0.3 to 0.8 px and drop
-  micro-contrast slightly.
-- **Depth of field**: blur only what is behind the character. Ground immediately
-  behind the feet may need a small blur to sit behind the figure.
-- **Line weight at distance**: lines that read as 2 px at 100% are too heavy in a
-  wide shot. Reducing the final scale, not blurring, is the correct fix.
-- Chromatic aberration and lens vignette are optional. Apply them after the
-  composite, on the merged image, at 1 px or 2 to 4 percent. Skip both if unsure.
+1. **Distortion**: a flat cutout has none, so a figure near the frame edge of a wide
+   shot bends wrong. Apply the plate's distortion to the character layer
+   (`Filters > Distorts > Lens Distortion…`), matching the plate's curved verticals.
+2. **Depth of field, both directions**: blur what is behind the character and the
+   foreground occluders from pass 2. A sharp foreground leaf is a classic tell.
+   Drive the falloff with a gradient mask or a depth ramp; leave the figure sharp.
+3. **Chromatic aberration and vignette**: optional, on the element and on the
+   frame, at about 0.02 dispersion and 2 to 4 percent. Keep both under 0.05.
+4. **Grain**: sample it from a flat patch of the plate (sky, wall, shadow) and
+   overlay it rather than inventing it: 2 to 4 percent, blacks protected so
+   shadows stay clean. Phone photos smear noise; DSLRs keep fine grain. Match the
+   camera, not a number.
+5. **One final camera pass**: after merging, one small global correction (contrast,
+   colour temperature, grain) makes both images come from one camera. This hides
+   the seam no local fix can.
+
+- **Sharpness**: the character should be as sharp as the photo's focal plane. Do
+  not sharpen the art; if the figure is meant to be mid-distance, blur it 0.3 to
+  0.8 px and drop micro-contrast slightly.
+- **Line weight**: lines that read as 2 px at 100% are too heavy in a wide shot.
+  Reducing the final scale, not blurring, is the correct fix.
 
 ## Pass 7: verify
 
-Run all six. A composite that passes five and fails one still reads as fake.
+Run all of them. A composite that passes five and fails one still reads as fake.
 
 - **Squint test**: blur your eyes until detail disappears. The figure's value mass
   must sit in the scene's value structure.
 - **Grayscale test**: `Colors > Desaturate`. Check range, not hue.
+- **Ceiling test**: `Colors > Threshold` until the light source is black. A white
+  pixel left on the character means it out-shines the light that made it.
+- **Spill test**: look for the neighbour colours on the character, green on shoes
+  near grass, warm on cloth near a wall. None means the figure is isolated; the
+  wrong colour means it is tinted.
 - **Flip test**: flip the whole image horizontally. Wrong-side lighting and
   unbalanced shadows become obvious.
 - **Shadow test**: compare the character's cast shadow with a real shadow in the
@@ -202,10 +262,15 @@ Run all six. A composite that passes five and fails one still reads as fake.
 | --- | --- | --- |
 | Looks like a sticker | no contact shadow, no light wrap, hard edge | pass 3 and pass 5 |
 | Floats above the ground | horizon or ground line wrong, shadow detached | pass 2, then redo contact shadow |
-| Light halo around hair | light fringe from the source background | pass 1: Color to Alpha, shrink and feather the mask |
+| Light halo around hair | light fringe from the source background | pass 1: Color to Alpha, or rebuild the edge |
+| Dark outline on the cutout | dark fringe, then a uniform erode | pass 1: edge/core split, repaint the boundary |
+| Shadow direction right, still fake | shadow blur softer or sharper than the plate | pass 3: match the plate's shadow edges |
+| Character glows, highlight clips | no luminance ceiling | pass 4: Threshold, Levels in Luminosity |
 | Too saturated, cartoonish | cel art saturation left untouched | pass 4: Hue-Saturation 5 to 15 percent down, scene veil |
 | Two different suns | character's painted highlight side contradicts the scene | mirror the character, or change the scene |
 | Too sharp against the background | no depth of field, no grain | pass 6 |
+| Foreground leaf looks pasted | near field left sharp | pass 6: bidirectional defocus |
+| Figure at the frame edge bends wrong | flat cutout carries no lens distortion | pass 6: Lens Distortion |
 | Grey veil over everything | atmosphere applied evenly, or grade too strong | keep haze behind the figure, halve the opacity |
 | Feet sink into grass or water | silhouette not broken by a foreground element | pass 3: ground interaction |
 
@@ -215,15 +280,18 @@ Starting points, not rules. Adjust against the checks, not against taste.
 
 | Setting | Start | Range |
 | --- | --- | --- |
-| Contact shadow opacity | 50% | 40 to 70% |
+| Shadow value | half the local value | V100 to V50, V50 to V25 |
 | Contact shadow blur | 3% of figure height | 2 to 4% |
 | Cast shadow opacity | 40% | 30 to 50% |
-| Light wrap | 15% | 10 to 25% |
+| Light wrap opacity | 15% | 10 to 25% |
+| Light wrap blur | 4 px at 1k width | scale with resolution |
 | Rim light | 40% | 30 to 60% |
 | Scene veil | 5% | 3 to 8% |
+| Plate in Color mode over the figure | 20% | 15 to 25% |
+| Bounce light | 12% | 10 to 15% |
 | Character saturation cut | 10% | 5 to 15% |
-| Atmosphere | 8% | 5 to 15% |
-| Grain | 3% | 2 to 4% |
+| Grain | 3%, sampled from the plate | 2 to 4% |
+| Lens distortion | match the plate | under 0.05 |
 
 ## Terms
 
@@ -251,6 +319,11 @@ Starting points, not rules. Adjust against the checks, not against taste.
 | Feather | 羽化 | Soften a selection edge |
 | Fringe | 边缘杂色 | Leftover background colour on the cutout edge |
 | Horizon line | 地平线 | The camera's eye level in the frame |
+| Value | 明度 | Lightness of a tone, independent of hue |
+| Occlusion | 遮挡 | A foreground object passing over the figure |
+| Colour spill | 颜色溢出 | Neighbour colour bouncing onto the figure |
+| Lens distortion | 镜头畸变 | Straight lines bending near the frame edge |
+| Dodge / burn | 减淡 / 加深 | Lighten or darken locally while keeping texture |
 
 ## GIMP 3.x operations
 
@@ -267,14 +340,17 @@ Starting points, not rules. Adjust against the checks, not against taste.
 | Colour balance | `Colors > Color Balance` |
 | Saturation | `Colors > Hue-Saturation` |
 | Colour temperature | `Colors > Color Temperature` |
+| Measure tonal ceiling | `Colors > Threshold…` |
 | Desaturate | `Colors > Desaturate…` (choose Luminance) |
 | Gaussian blur | `Filters > Blur > Gaussian Blur` |
 | Lens blur (depth of field) | `Filters > Blur > Lens Blur` |
+| Lens distortion | `Filters > Distorts > Lens Distortion…` |
 | Drop shadow | `Filters > Light and Shadow > Drop Shadow` |
 | Bloom | `Filters > Light and Shadow > Bloom` |
 | Vignette | `Filters > Light and Shadow > Vignette` |
 | Noise | `Filters > Noise > RGB Noise` |
 | Sharpen (Unsharp Mask) | `Filters > Enhance > Sharpen (Unsharp Mask)…` |
+| Dodge / burn | `Tools > Paint Tools > Dodge / Burn` (`Shift+D`) |
 | Merge visible to a new layer | `Layer > New from Visible` |
 | Flip a layer | `Layer > Transform > Flip Horizontally` |
 | Export | `File > Export As` |
@@ -298,8 +374,9 @@ Recommended sequence:
 4. Match colour with `add_filter` (`"gegl:levels"`, `"gegl:color-temperature"`,
    `"gegl:hue-chroma"`) on the character layer. Live filters stay editable; tune
    with `edit_filter`, then `merge_filters` when the values are settled.
-5. Grain last, on a merged copy: `Layer > New from Visible` in the GIMP UI, then
-   `add_filter` `"gegl:noise-rgb"` with `opacity=3` on that layer.
+5. Grain last, on a merged copy: `Layer > New from Visible` in the GIMP UI. Overlay
+   a flat patch sampled from the plate; when there is none, `add_filter`
+   `"gegl:noise-rgb"` at `opacity=3` on that layer.
 6. `export_image`, then `get_image_bitmap` for the checks.
 
 MCP limits, stated plainly:
@@ -309,11 +386,40 @@ MCP limits, stated plainly:
 - Merging visible layers has no tool. Use `Layer > New from Visible` in the UI.
 - Warping a face to fix perspective is never acceptable. Change the scene instead.
 
-## If the scene is the thing that must change
+## If AI does part of the work
 
-Choosing or generating the backplate is often cheaper than compositing into a
-mismatched one. Requirements for a backplate: key light from the character's
-painted highlight side, colour temperature within the character's range, an
-eye-level camera, and a ground plane where the feet will land. Ask an image
-model for the **empty scene only** with those properties. Never ask a model to blend
-the character in: it redraws the character, and identity and line art drift.
+Three rules decide where a model helps.
+
+- **Let AI make the plate, not the character.** Ask for the empty scene only: key
+  light from the character's painted highlight side, colour temperature in range,
+  an eye-level camera, ground where the feet land. Never ask a model to blend the
+  character in; it redraws geometry and identity.
+- **A relight pass on a finished comp can work.** Place, scale, and mask by hand,
+  flatten, then ask for one change only: adjust the character's light and shadow to
+  the background's logic, do not touch the background, preserve face, hair, clothes,
+  expression. One change per pass. Anime references drift, so re-anchor to the
+  first reference, not the latest output.
+- **Keep native resolution.** Generative patches cap near 1000 px and go soft above
+  it. Comp at native size, upscale last.
+
+AI pixels arrive too clean. Match the black point, drop local contrast and
+saturation before grain, and graft texture instead of generating another pass.
+
+## Sources
+
+- akarin, blending an anime girl into a realistic photo, the Chinese 2.5D
+  workflow: https://akarin.dev/2025/08/04/blend-anime-girl-into-realistic-photo/
+- 杰视帮, PS 素材合成, grayscale black-point match before colour:
+  https://www.shejidaren.com/ps-su-cai-he-cheng.html
+- psdbox, six light types for composites (站酷 translation):
+  https://www.zcool.com.cn/article/ZNjc3ODQ=.html
+- PHLEARN, matching lighting with Threshold and clipped Levels:
+  https://phlearn.com/tutorial/match-lighting-any-composite
+- Photoshop Training Channel, light wraps from a straddling band:
+  https://photoshoptrainingchannel.com/how-to-create-light-wraps-in-photoshop/
+- Fstoppers, bidirectional depth of field:
+  https://fstoppers.com/composite/how-create-depth-field-photoshop-530039
+- IC-Light, relighting a foreground against a background condition:
+  https://github.com/lllyasviel/IC-Light
+- 云舒, extracting a real shadow with Darken and a white point:
+  https://www.shephe.com/tutorial/photoshop-composite-natural-shadow/

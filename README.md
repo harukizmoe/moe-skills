@@ -9,7 +9,7 @@ installable.
 | Skill | Description | Version |
 |---|---|---|
 | [ai-workflow-bootstrap](skills/ai-workflow-bootstrap/) | Initialise a repository-level AI coding workflow with a gate that refuses agent self-reports: evidence bound to a content hash, reviews that name the commit they judged, handoffs and reviews that name their author, and architect/developer/reviewer roles. | 0.3.1 |
-| [anime-into-photo](skills/anime-into-photo/) | Composite a 2D anime character into a photographed real-world scene: read the scene's light and camera, place and ground the figure, match colour, bridge the silhouette, unify texture. | 0.1.0 |
+| [anime-into-photo](skills/anime-into-photo/) | Composite a 2D anime character into a photographed real-world scene: read the scene's light and camera, place and ground the figure, match colour, bridge the silhouette, unify texture. | 0.2.0 |
 | [herdr-collab](skills/herdr-collab/) | Herdr layout and pane commands plus agent lifecycle: create panes, start agents, discover, verify, prompt, and read coding-agent results. | 0.1.2 |
 
 ## Installation

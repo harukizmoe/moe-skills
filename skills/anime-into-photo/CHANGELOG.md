@@ -3,6 +3,26 @@
 All notable changes to the `anime-into-photo` skill.
 Format: Keep a Changelog; versioning: SemVer. Versions are tagged `anime-into-photo/vX.Y.Z`.
 
+## 0.2.0 - 2026-12-02
+
+- Add the character-first branch: choose a pose that touches the world before
+  choosing or shooting the plate.
+- Replace uniform mask shrink with the edge/core split; a dark fringe now gets the
+  edge colour rebuilt instead of a `Color to Alpha` that cannot remove it.
+- Ground pass: harvest a painted or source shadow first, derive shadow value from
+  the local surface (about half), treat shadow blur as an independent match, and
+  add bounce light and colour spill.
+- Colour pass: measure the luminance ceiling with Threshold, correct with clipped
+  Levels in Luminosity, allow low-opacity dodge/burn relighting, and match ambient
+  colour with the plate clipped in Color mode.
+- Edge pass: rebuild light wrap as a band straddling the silhouette; separate
+  backlight scatter from atmospheric haze, which is near zero at portrait distance.
+- Texture pass: ordered camera chain (distortion, bidirectional depth of field,
+  chromatic aberration/vignette, plate-sampled grain, one final camera pass).
+- Add foreground occluders above the character and bidirectional defocus.
+- Rewrite the AI section around a manual comp plus an optional relight pass, and
+  add the verified tutorial sources.
+
 ## 0.1.0 - 2026-12-02
 
 - Initial skill: a seven-pass pipeline for compositing a 2D anime character into a
