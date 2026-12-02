@@ -3,6 +3,12 @@
 All notable changes to the `anime-into-photo` skill.
 Format: Keep a Changelog; versioning: SemVer. Versions are tagged `anime-into-photo/vX.Y.Z`.
 
+## 0.2.2 - 2026-12-02
+
+- Texture pass: define the final camera pass as one grade above the flattened
+  frame, one black and white point, overcast plates without an invented sun, and
+  vignette/grain last with clipping kept under 1 percent.
+
 ## 0.2.1 - 2026-12-02
 
 - Colour pass: require the key light to sit on the character's painted lit side;

@@ -4,7 +4,7 @@ description: "Composite a 2D anime character into a photographed real-world scen
 license: MIT
 compatibility: "GIMP 3.x for the named operations; the optional GIMP MCP server drives the same edits from an agent. Any raster editor with layer masks, blend modes, curves, and Gaussian blur can follow the pipeline."
 metadata:
-  version: 0.2.1
+  version: 0.2.2
   owner: harukizmoe
   source: https://github.com/harukizmoe/moe-skills
 ---
@@ -237,6 +237,16 @@ character before it merges with the plate.
 5. **One final camera pass**: after merging, one small global correction (contrast,
    colour temperature, grain) makes both images come from one camera. This hides
    the seam no local fix can.
+   - Grade the flattened frame once. Masks may correct a residual mismatch; they
+     must not carry a second LUT or split tone just for the character.
+   - Set one black and white point for the frame (overcast: black 10–20, white
+     240–248, gentle S). Check that the character is neither darker than the
+     plate's shadows nor brighter than its sky.
+   - Match the weather. On an overcast plate do not invent a warm sun: warm the
+     highlights and skin only, at a fraction of a sunny grade. A directional warm
+     gradient strong enough to read as sunlight is a different scene.
+   - Vignette and grain go last, over everything. Keep clipping for light sources
+     and speculars; well under 1 percent of pixels at 255 is a useful ceiling.
 
 - **Sharpness**: the character should be as sharp as the photo's focal plane. Do
   not sharpen the art; if the figure is meant to be mid-distance, blur it 0.3 to
