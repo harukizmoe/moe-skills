@@ -4,7 +4,7 @@ description: "Composite a 2D anime character into a photographed real-world scen
 license: MIT
 compatibility: "GIMP 3.x for the named operations; the optional GIMP MCP server drives the same edits from an agent. Any raster editor with layer masks, blend modes, curves, and Gaussian blur can follow the pipeline."
 metadata:
-  version: 0.2.3
+  version: 0.1.0
   owner: harukizmoe
   source: https://github.com/harukizmoe/moe-skills
 ---
