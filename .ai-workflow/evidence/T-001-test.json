@@ -1,8 +1,0 @@
-{
-  "task_id": "T-001",
-  "kind": "test",
-  "exit_code": 0,
-  "command": "python3 -m unittest discover -s tests -t .",
-  "tree": "ea7ce28c96506e4f28fd3064ed9c7a5c28aa540f",
-  "recorded_at": "2026-10-22T07:38:22Z"
-}
