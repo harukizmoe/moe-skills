@@ -4,7 +4,7 @@ description: "Composite a 2D anime character into a photographed real-world scen
 license: MIT
 compatibility: "GIMP 3.x for the named operations; the optional GIMP MCP server drives the same edits from an agent. Any raster editor with layer masks, blend modes, curves, and Gaussian blur can follow the pipeline."
 metadata:
-  version: 0.2.2
+  version: 0.2.3
   owner: harukizmoe
   source: https://github.com/harukizmoe/moe-skills
 ---
@@ -46,6 +46,30 @@ Do the passes in order. Each pass has a check before the next one starts.
 | 6 Unify texture | what camera took this | at 100%: grain and sharpness indistinguishable |
 | 7 Verify | can a stranger find the fake in one second | run the checklist at the end |
 
+## Failure diagnosis
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Looks like a sticker | no contact shadow, no light wrap, hard edge | pass 3 and pass 5 |
+| Floats above the ground | horizon or ground line wrong, shadow detached | pass 2, then redo contact shadow |
+| Light halo around hair | light fringe from the source background | pass 1: Color to Alpha, or rebuild the edge |
+| Dark outline on the cutout | dark fringe, then a uniform erode | pass 1: edge/core split, repaint the boundary |
+| White line follows the silhouette | the art's own pale outline, not a fringe | pass 1: rebuild the inner 1 to 2 px band |
+| Shadow direction right, still fake | shadow blur softer or sharper than the plate | pass 3: match the plate's shadow edges |
+| Contact shadow sits below the boots | ambient ellipse used as contact | pass 3: foot-sized contact band, ambient separate |
+| Character glows, highlight clips | no luminance ceiling | pass 4: Threshold, Levels in Luminosity |
+| Boots or socks crush to black, no form | no black floor; the plate's shadows are lifted | pass 4: black-floor check, lift the shadow region, add a key-side rim |
+| Flat character after the grade | Luminosity correction removed painted form | pass 4: pre-flight contrast, back off, use the scene veil |
+| Warm sun on an overcast plate | invented directional key | pass 3, pass 4, pass 5: no cast, soft grade, wrap and rim low |
+| Too saturated, cartoonish | cel art saturation left untouched | pass 4: Hue-Saturation 5 to 15 percent down, scene veil |
+| Two different suns | character's painted highlight side contradicts the scene | mirror the character, or change the scene |
+| Miniature or giant | known-object ratio and ground plane disagree | pass 2: ground plane wins; record the chosen ratio |
+| Too sharp against the background | no depth of field, no grain | pass 6 |
+| Foreground leaf looks pasted | near field left sharp | pass 6: bidirectional defocus |
+| Figure at the frame edge bends wrong | flat cutout carries no lens distortion | pass 6: Lens Distortion |
+| Grey veil over everything | atmosphere applied evenly, or grade too strong | keep haze behind the figure, halve the opacity |
+| Feet sink into grass or water | silhouette not broken by a foreground element | pass 3: ground interaction |
+
 ## Pass 0: read the scene before touching the character
 
 When the frame is still a choice, pick the character first: a pose that touches the
@@ -85,6 +109,11 @@ source is what makes pass 5 cheap and convincing.
   **dark fringe** comes from a black background, and the same trick leaves a dirty
   outline; rebuild the edge colour instead, painting the 1 to 2 px boundary with
   colours sampled from the character.
+- A third border is not a fringe. The art may carry its own white or pale outline,
+  drawn as a highlight. A clean matte keeps it, and it reads as a sticker border.
+  If the line is lighter than the fill and follows the whole silhouette, rebuild
+  the inner 1 to 2 px with the fill or a sampled scene colour, or darken that band.
+  `Color to Alpha` does nothing here; the line is part of the character.
 - Do not shrink every edge. Hair, fur, and thin props live in semi-transparent
   pixels; a uniform 1 to 2 px erode deletes them. Keep the soft edge where it is
   and fix only the hard body edge. This is the edge/core split: one matte for the
@@ -102,6 +131,8 @@ source is what makes pass 5 cheap and convincing.
   An adult is about 1.7 m; use the object to convert the photo's pixels to metres.
 - Stand the figure on the **ground plane**, not on the frame bottom. Find where the
   ground meets the character's feet using the photo's perspective lines.
+- If the known-object ratio and the ground plane disagree, the ground plane wins.
+  Record the ratio and the chosen height so pass 7 can check both.
 - Layer order is part of placement. Cut the plate's own foreground occluders
   (railing, grass, chair back, table edge) onto a layer above the character, so the
   world passes in front of the figure. They are blurred in pass 6, never left sharp.
@@ -122,13 +153,17 @@ This is the single largest "pasted" tell.
   layer, set blend mode `Darken`, then use `Colors > Curves` to map the white point
   left until near-white becomes pure white and disappears. That shadow is already
   shaped and blurred correctly.
-- **Contact shadow**: darkest at the contact point, softer outward, following the
-  shape of the foot or object. A soft brush on a Multiply layer does this better
-  than an ellipse; the ellipse is only the starting block. Width about a third of
-  the figure's height, blur 2 to 4 percent. Colour from the scene's shadows, never
-  pure black.
-- **Cast shadow**: length = figure height × cot(key elevation). Direction from
-  pass 0. Opacity falls off away from the contact, 30 to 50 percent near the feet.
+- **Contact shadow**: darkest where the sole meets the ground, following the foot
+  or object. A soft brush on a Multiply layer beats an ellipse; the ellipse is
+  only the starting block. Keep it foot-sized. The wider falloff is the ambient
+  shadow, not the contact.
+- **Ambient shadow**: the soft falloff around the contact, about a third of the
+  figure's height wide, 2 to 4 percent of figure height blurred, Multiply 8 to 12
+  percent.
+- **Cast shadow**: only when the plate has a directional key. Length = figure
+  height × cot(key elevation). Direction from pass 0. Opacity falls off away from
+  the contact, 30 to 50 percent near the feet. On an overcast plate there is no
+  cast shadow; do not invent one.
 - **Shadow value follows the surface**: a shadow is about half the local value. A
   white wall (V100) falls to about V50, a mid-grey (V50) to about V25. This is a
   better target than a fixed opacity.
@@ -152,11 +187,29 @@ This is the single largest "pasted" tell.
 
 Match two axes separately, or the grade fights itself.
 
+**Pre-flight, before any grade.** The art's light is fixed. Sample a lit and a
+shadow patch on the jacket and hair. Write down which side is lit and the local
+contrast, p10 to p90 in a flat patch. This is the light the scene must agree with,
+and the floor the grade may not flatten. If the plate has a directional key on the
+other side, mirror the character (pass 2) or change the plate. If the plate is
+overcast or diffuse, the character's painted side is the only key; keep the grade
+soft and never add a key opposite it.
+
 **Luminance first.** The character's darkest and brightest areas must sit inside the
 scene's range. Measure with `Colors > Threshold`: drag until the scene's light
 source goes black. Nothing on the character may still be white; a highlight
 brighter than the light that made it is impossible. Correct with `Colors > Levels`
 on a duplicate of the character set to `Luminosity` mode, so colour is untouched.
+A Luminosity duplicate replaces the character's luminance, so compression removes
+painted form. Re-measure the same flat patch after the correction; if p10 to p90
+falls by more than about 10 percent, back off and use the scene-light veil instead.
+
+The range has two ends. The character's darkest pixels must not fall below the
+plate's shadow floor by more than a trace. A pure-black boot in an overcast scene
+is a tell, even when the highlight ceiling passes.
+
+If the plate is overcast, the grade is a soft veil, not a directional key. Warm
+the highlights and skin only; do not invent a sun (pass 6).
 
 **Colour second, one anchor.** Grade the scene's lit colour toward the character's
 painted light. Grading both toward each other muddies both.
@@ -175,11 +228,8 @@ painted light. Grading both toward each other muddies both.
    layer masked to the character, in `Overlay` mode, with low-opacity Dodge/Burn
    (`Shift+D`) along the key direction restores the lit and shadow sides a global
    grade flattened. Shading, not redrawing.
-   - **Put the key on the side the art is already lit from.** Sample the jacket and
-     hair on both sides before adding a light. A key opposite the painted light
-     cancels the art's own shadows and reads flat even when the layer is strong. If
-     the scene's light is on the other side, mirror the character (pass 2) instead
-     of lighting against its forms.
+   - Keep the key on the painted lit side from the pre-flight. A key opposite it
+     cancels the art's own shadows even when the layer is strong.
    - **A feathered mask needs a solid core.** An ellipse narrower than twice its
      feather has no fully opaque centre, so the layer lands at a fraction of its
      set opacity. Fill the selection solid, then blur the layer; check the layer
@@ -193,6 +243,9 @@ value range must sit inside the scene's, not brighter or darker as a whole.
 ## Pass 5: bridge the silhouette
 
 Edges are where the eye checks whether two images are one.
+
+The values below are the directional defaults. On an overcast plate read the
+overcast column in Start values; wrap and rim drop sharply.
 
 - **Light wrap**: the light must straddle the silhouette, not just sit inside it.
   Duplicate the background. Select the character's alpha, `Select > Grow` 2 px,
@@ -214,8 +267,10 @@ Edges are where the eye checks whether two images are one.
   blur it wide, `Screen`, and let it spill over the silhouette. A few percent is
   enough to fuse the edges.
 
-Check at 200%: no light halo, no black sticker outline, and the edge colour comes
-from the scene, not from the character's old background.
+Check at 200%: no light halo, no black sticker outline, no white line-art outline.
+The edge colour comes from the scene, not from the character's old background. If
+the art's own pale outline is the border, rebuild the inner 1 to 2 px band; it is
+not a fringe (pass 1).
 
 ## Pass 6: unify texture
 
@@ -247,6 +302,8 @@ character before it merges with the plate.
      gradient strong enough to read as sunlight is a different scene.
    - Vignette and grain go last, over everything. Keep clipping for light sources
      and speculars; well under 1 percent of pixels at 255 is a useful ceiling.
+   - The MCP lane cannot merge or stamp the frame. Do this in the GIMP UI, or
+     export and grade the flattened frame externally.
 
 - **Sharpness**: the character should be as sharp as the photo's focal plane. Do
   not sharpen the art; if the figure is meant to be mid-distance, blur it 0.3 to
@@ -256,7 +313,20 @@ character before it merges with the plate.
 
 ## Pass 7: verify
 
-Run all of them. A composite that passes five and fails one still reads as fake.
+Run all of them and record the values. A check you did not record did not run.
+
+| Check | Measure | Pass |
+| --- | --- | --- |
+| Black floor | character's darkest patch vs plate's shadow floor | within about 5 levels of the plate's shadow; not pure black in an overcast scene |
+| White ceiling | character's brightest vs plate's light source | not brighter than the source |
+| Local contrast | p10 to p90 in a flat jacket patch, before vs after pass 4 | no more than about 10 percent loss |
+| Contact attachment | ground value at the sole edge vs adjacent pavement | the shadow touches the sole; no gap |
+| Outline | max luminance in the 2 px inner silhouette band vs the fill | no white line above the fill by more than a trace |
+| Grain | local std in a flat character patch vs a flat plate patch | within about 1 level |
+| Scale | character height vs the known object, and feet on the ground plane | both agree; if not, the ground plane wins |
+
+Then run the subjective tests. A composite that passes five and fails one still
+reads as fake.
 
 - **Squint test**: blur your eyes until detail disappears. The figure's value mass
   must sit in the scene's value structure.
@@ -272,45 +342,35 @@ Run all of them. A composite that passes five and fails one still reads as fake.
   photo. Same direction, plausible length, same softness.
 - **Edge test**: zoom 200% along the silhouette, especially hair and feet. No
   fringe, no halo, no hard cut.
+- **Outline test**: zoom 200% along the jacket, hair and boots. A pale line that
+  follows the silhouette is the art's own outline, not a fringe; rebuild the inner
+  1 to 2 px band or darken it.
 - **Stranger test**: show it for one second. If the eye goes to the character's
   outline, returns to pass 2 or 5.
 
-## Failure diagnosis
-
-| Symptom | Cause | Fix |
-| --- | --- | --- |
-| Looks like a sticker | no contact shadow, no light wrap, hard edge | pass 3 and pass 5 |
-| Floats above the ground | horizon or ground line wrong, shadow detached | pass 2, then redo contact shadow |
-| Light halo around hair | light fringe from the source background | pass 1: Color to Alpha, or rebuild the edge |
-| Dark outline on the cutout | dark fringe, then a uniform erode | pass 1: edge/core split, repaint the boundary |
-| Shadow direction right, still fake | shadow blur softer or sharper than the plate | pass 3: match the plate's shadow edges |
-| Character glows, highlight clips | no luminance ceiling | pass 4: Threshold, Levels in Luminosity |
-| Too saturated, cartoonish | cel art saturation left untouched | pass 4: Hue-Saturation 5 to 15 percent down, scene veil |
-| Two different suns | character's painted highlight side contradicts the scene | mirror the character, or change the scene |
-| Too sharp against the background | no depth of field, no grain | pass 6 |
-| Foreground leaf looks pasted | near field left sharp | pass 6: bidirectional defocus |
-| Figure at the frame edge bends wrong | flat cutout carries no lens distortion | pass 6: Lens Distortion |
-| Grey veil over everything | atmosphere applied evenly, or grade too strong | keep haze behind the figure, halve the opacity |
-| Feet sink into grass or water | silhouette not broken by a foreground element | pass 3: ground interaction |
-
 ## Start values
 
-Starting points, not rules. Adjust against the checks, not against taste.
+Starting points, not rules. This table is the single source; when a pass gives a
+different number, this table wins. Tune against the checks, not against taste.
 
-| Setting | Start | Range |
+| Item | Directional plate | Overcast / diffuse plate |
 | --- | --- | --- |
-| Shadow value | half the local value | V100 to V50, V50 to V25 |
-| Contact shadow blur | 3% of figure height | 2 to 4% |
-| Cast shadow opacity | 40% | 30 to 50% |
-| Light wrap opacity | 15% | 10 to 25% |
-| Light wrap blur | 4 px at 1k width | scale with resolution |
-| Rim light | 40% | 30 to 60% |
-| Scene veil | 5% | 3 to 8% |
-| Plate in Color mode over the figure | 20% | 15 to 25% |
-| Bounce light | 12% | 10 to 15% |
-| Character saturation cut | 10% | 5 to 15% |
-| Grain | 3%, sampled from the plate | 2 to 4% |
-| Lens distortion | match the plate | under 0.05 |
+| Black floor | plate shadow + 0 to 5 levels | same |
+| White ceiling | plate light source | same |
+| Local contrast loss after pass 4 | at most 10 percent | at most 10 percent |
+| Contact shadow | foot-sized, Multiply 25 to 35 percent, blur 1 to 2 percent of figure height | same |
+| Ambient shadow | about 1/3 figure height, blur 2 to 4 percent of figure height, Multiply 8 to 12 percent | same |
+| Cast shadow | 40 percent (30 to 50), length × cot(elevation) | none; do not invent |
+| Light wrap | 15 percent (10 to 25) | 0 to 8 percent |
+| Rim light | 40 percent (30 to 60) | 0 to 15 percent |
+| Scene veil | 5 percent (3 to 8) | 5 percent (3 to 8) |
+| Plate in Color mode over the figure | 20 percent (15 to 25) | 20 percent (15 to 25) |
+| Bounce light | 12 percent (10 to 15) | 12 percent (10 to 15) |
+| Character saturation cut | 10 percent (5 to 15) | 10 percent (5 to 15) |
+| Grain | 3 percent, sampled (2 to 4) | same |
+| Global black / white | 10 to 20 / 240 to 248 | same |
+| Lens distortion | match the plate, under 0.05 | same |
+| Invented warm key | the plate's own key, no extra sun | none; warm highlights and skin only |
 
 ## Terms
 
@@ -325,6 +385,7 @@ Starting points, not rules. Adjust against the checks, not against taste.
 | Contact shadow | 接触阴影 | The small dark area where the object touches the ground |
 | Cast shadow | 投影 | The shadow the light throws onto the ground or a wall |
 | Ambient occlusion | 环境光遮蔽 | Darkening in creases and contact areas |
+| Ambient shadow | 环境阴影 | The soft falloff around a contact; wider than the contact, not a cast shadow |
 | Light wrap | 环境光包裹 | Scene light bleeding around the silhouette |
 | Rim light | 轮廓光 | A thin bright edge on the lit side |
 | Key light | 主光 | The dominant light source |
@@ -337,6 +398,7 @@ Starting points, not rules. Adjust against the checks, not against taste.
 | Curves / Levels | 曲线 / 色阶 | Remap tones, per channel for colour |
 | Feather | 羽化 | Soften a selection edge |
 | Fringe | 边缘杂色 | Leftover background colour on the cutout edge |
+| Line-art outline | 线稿描边 | The art's own pale or dark border, not a background fringe |
 | Horizon line | 地平线 | The camera's eye level in the frame |
 | Value | 明度 | Lightness of a tone, independent of hue |
 | Occlusion | 遮挡 | A foreground object passing over the figure |
@@ -385,18 +447,27 @@ Recommended sequence:
 2. `open_image_as_layer` the character. Pre-size the PNG in pass 1 and open it
    with `scale="none"`; the server has no general layer transform, only the import
    scale (`none`, `fit`, `canvas`) and `offset_x` / `offset_y`.
-3. Ground the figure. `create_layer` a transparent layer (it becomes active), then
-   `select_ellipse` at the feet with `--feather`, `fill_selection` a sampled shadow
-   colour, `set_layer_properties` with `blend_mode="MULTIPLY"` and `opacity=50`,
-   then `add_filter` `"gegl:gaussian-blur"` with `std-dev-x` and `std-dev-y` about
-   3 percent of the figure's height. Verified end to end against GIMP 3.2.8.
-4. Match colour with `add_filter` (`"gegl:levels"`, `"gegl:color-temperature"`,
+3. Ground the figure. Activate the character layer first, then `create_layer` a
+   transparent layer so it lands above the character; check the stack. Select one
+   foot with `select_ellipse` (foot-sized, no feather), `fill_selection` a sampled
+   shadow colour, set `blend_mode="MULTIPLY"` and `opacity` 25 to 35, then
+   `add_filter` `"gegl:gaussian-blur"` at about 1 to 2 percent of the figure's
+   height. Fill the other foot on the same layer. Add a second, wider ellipse on
+   its own layer for the ambient shadow, Multiply 8 to 12 percent. On an overcast
+   plate, no cast shadow. Verified against GIMP 3.2.8 for this contact sequence.
+4. Sample the painted lit side and a flat patch with `get_pixel_color` first.
+   Match colour with `add_filter` (`"gegl:levels"`, `"gegl:color-temperature"`,
    `"gegl:hue-chroma"`) on the character layer. Live filters stay editable; tune
    with `edit_filter`, then `merge_filters` when the values are settled.
 5. Grain last, on a merged copy: `Layer > New from Visible` in the GIMP UI. Overlay
    a flat patch sampled from the plate; when there is none, `add_filter`
    `"gegl:noise-rgb"` at `opacity=3` on that layer.
 6. `export_image`, then `get_image_bitmap` for the checks.
+
+The lane stops at export. The final camera pass (pass 6, step 5), the 200% edge
+check, and the grain match are outside it. Merge visible to a new layer in the
+GIMP UI, or export and grade the flattened frame in an external editor, then
+compare.
 
 MCP limits, stated plainly:
 

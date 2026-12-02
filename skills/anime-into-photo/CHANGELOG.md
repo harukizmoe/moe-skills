@@ -3,6 +3,18 @@
 All notable changes to the `anime-into-photo` skill.
 Format: Keep a Changelog; versioning: SemVer. Versions are tagged `anime-into-photo/vX.Y.Z`.
 
+## 0.2.3 - 2026-12-02
+
+- Colour pass: add a painted-light and local-contrast pre-flight; constrain the
+  Luminosity correction with a 10 percent stop; add the black floor and an
+  overcast branch.
+- Ground pass: separate contact, ambient and cast shadows; cast only when the
+  plate has a directional key.
+- Edge pass: add the art's own white outline as a third edge case.
+- Verify: add a recorded measurement table; move the failure table above the passes.
+- MCP lane: state that it stops at export; scope the verification claim.
+- Start values: one table with directional and overcast columns.
+
 ## 0.2.2 - 2026-12-02
 
 - Texture pass: define the final camera pass as one grade above the flattened
