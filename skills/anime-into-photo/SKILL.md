@@ -4,7 +4,7 @@ description: "Composite a 2D anime character into a photographed real-world scen
 license: MIT
 compatibility: "GIMP 3.x for the named operations; the optional GIMP MCP server drives the same edits from an agent. Any raster editor with layer masks, blend modes, curves, and Gaussian blur can follow the pipeline."
 metadata:
-  version: 0.2.0
+  version: 0.2.1
   owner: harukizmoe
   source: https://github.com/harukizmoe/moe-skills
 ---
@@ -175,6 +175,15 @@ painted light. Grading both toward each other muddies both.
    layer masked to the character, in `Overlay` mode, with low-opacity Dodge/Burn
    (`Shift+D`) along the key direction restores the lit and shadow sides a global
    grade flattened. Shading, not redrawing.
+   - **Put the key on the side the art is already lit from.** Sample the jacket and
+     hair on both sides before adding a light. A key opposite the painted light
+     cancels the art's own shadows and reads flat even when the layer is strong. If
+     the scene's light is on the other side, mirror the character (pass 2) instead
+     of lighting against its forms.
+   - **A feathered mask needs a solid core.** An ellipse narrower than twice its
+     feather has no fully opaque centre, so the layer lands at a fraction of its
+     set opacity. Fill the selection solid, then blur the layer; check the layer
+     alpha at the lit and shadow points, not just the layer opacity.
 6. Keep the character's own shadow shapes. If the grade flattens the painted
    shading, back off.
 

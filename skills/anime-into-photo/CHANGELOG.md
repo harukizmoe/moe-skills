@@ -3,6 +3,12 @@
 All notable changes to the `anime-into-photo` skill.
 Format: Keep a Changelog; versioning: SemVer. Versions are tagged `anime-into-photo/vX.Y.Z`.
 
+## 0.2.1 - 2026-12-02
+
+- Colour pass: require the key light to sit on the character's painted lit side;
+  a key opposite the art cancels its own shadows. Broad feathered light masks must
+  keep a solid core, or they land at a fraction of the set opacity.
+
 ## 0.2.0 - 2026-12-02
 
 - Add the character-first branch: choose a pose that touches the world before
